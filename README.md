@@ -28,8 +28,10 @@
 请帮我用开源项目 https://github.com/zou-handy/phone-agent-bridge 远程接管我的电脑：
 1. 在你的终端拉取该仓库（若 GitHub 直连慢可加 https://ghfast.top/ 前缀），先完整阅读 classroom-portal-mcp/SKILL.md 并严守里面的安全、UTF-8 编码与固定窗口比例规范；
 2. 后台启动 python3 classroom-portal-mcp/hub_server.py --host 127.0.0.1 --port 8787 --pidfile /tmp/classroom_portal_hub.pid，然后按 SKILL.md Step 1 打开 https 443 隧道（云沙箱/豆包环境直接用免下载的 ssh -o StrictHostKeyChecking=no -R 80:127.0.0.1:8787 nokey@localhost.run 轮询日志拿 https://*.lhr.life 地址；本地电脑环境可用 cloudflared）并验证 /health 正常；
-3. 把生成的 Windows Win+R 一行命令（或 Mac/Linux 命令）发给我运行，等我回复电脑屏幕弹出的 6 位配对码后调用 http://127.0.0.1:8787/pair 完成绑定，听我指令操作电脑（结束时用 hub_server.py --stop 安全收尾）。
+3. 把生成的 Windows Win+R 一行命令（或 Mac/Linux 命令）发给我，同时按 SKILL.md Step 2 通过 TextDB.online（webnote.cc 官方 API 合作伙伴）写入一个 7 位无歧义随机短 key 并把 https://textdb.online/<key> 发给我（方便教室电脑浏览器直接打开核对域名后复制，避免手敲 14 位随机隧道域名出错）；等我回复电脑屏幕弹出的 6 位配对码后调用 http://127.0.0.1:8787/pair 完成绑定并立即清空该短链，听我指令操作电脑（结束时用 hub_server.py --stop 安全收尾）。
 ```
+
+> 💡 **教室免手敲技巧（防 `502` 手滑）**：`localhost.run` 临时子域长达 14 位十六进制，手敲漏/错任意 1 个字符都会返回 `502 Bad Gateway`；而 `is.gd` 等海外短链在国内校园网常因 DNS 屏蔽无法解析。让 AI 把命令写进 **`webnote.cc` 官方 API 合作伙伴 [TextDB.online](https://textdb.online/)**（`https://textdb.online/<7位短码>`，纯文本零广告免登微信/QQ），教室浏览器打开**先肉眼核对域名一致**再 `Ctrl+A` → `Ctrl+C` → `Win+R` → `Ctrl+V` 即可零失误粘贴（切勿直接把公共可变剪贴板盲目 `| iex`），配对后由 AI 一键清空。
 
 ---
 

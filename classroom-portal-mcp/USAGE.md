@@ -35,6 +35,22 @@ powershell -NoP -Ep Bypass -c "irm https://<your-tunnel-or-domain>/go | iex"
 ```
 Each window displays an independent one-time **6-digit PIN** (`000-000`). Closing the window terminates child processes and destroys that PC's room immediately (`HTTP 401`).
 
+#### Optional: Zero-Typo Browser Copy via `TextDB.online` (`webnote.cc` Official API Partner)
+To avoid mistyping random `*.lhr.life` / `*.trycloudflare.com` subdomains (where a 1-char typo triggers `502 Bad Gateway` on `localhost.run`) without logging into WeChat/QQ on a public PC (and without relying on overseas shorteners like `is.gd` that campus DNS may block):
+```bash
+# Publish one-liner to a random unambiguous 7-char key (no 0/o/1/l)
+NOTE_KEY=$(python3 -c "import secrets; a='abcdefghjkmnpqrstuvwxyz23456789'; print(''.join(secrets.choice(a) for _ in range(7)))")
+curl -fsSL -X POST "https://api.textdb.online/update/" \
+  --data-urlencode "key=$NOTE_KEY" \
+  --data-urlencode "value=powershell -NoP -Ep Bypass -c \"irm https://<your-tunnel>/go | iex\""
+echo "Open in classroom browser to verify & copy: https://textdb.online/$NOTE_KEY"
+
+# Burn after pairing (clear the note immediately)
+curl -fsSL -X POST "https://api.textdb.online/update/" \
+  --data-urlencode "key=$NOTE_KEY" --data-urlencode "value="
+```
+*(Always visually verify the tunnel domain in the browser before copying; never pipe a mutable public paste straight into `| iex` blindly.)*
+
 ### 3. Pair & Operate
 ```bash
 curl -fsSL -X POST http://127.0.0.1:8787/pair \
