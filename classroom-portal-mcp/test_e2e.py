@@ -336,6 +336,124 @@ def main():
         )
         assert st_after == 401, f"Expected 401 after Limb window close, got {st_after}"
         print("[PASS 10] Instant room & token self-destruct on window close verified (0 residue)")
+
+        # 11. In-flight command survives past idle TTL + idle room expiry triggers 404 auto-re-registration
+        srv_ttl = create_server("127.0.0.1", 0, room_idle_ttl=2.0)
+        port_ttl = srv_ttl.server_address[1]
+        base_ttl = f"http://127.0.0.1:{port_ttl}"
+        threading.Thread(target=srv_ttl.serve_forever, daemon=True).start()
+        ready_ttl = work_dir / "ready_ttl.json"
+        limb_ttl = subprocess.Popen(
+            [sys.executable, str(BASE_DIR / "limb" / "limb_posix.py"), "--hub", base_ttl, "--cwd", str(work_dir), "--ready-file", str(ready_ttl)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            for _ in range(40):
+                if ready_ttl.is_file():
+                    break
+                time.sleep(0.1)
+            assert ready_ttl.is_file(), "TTL test limb failed to register"
+            reg_ttl = json.loads(ready_ttl.read_text("utf-8"))
+
+            st_pair_ttl, _, body_pair_ttl = req_raw(
+                f"{base_ttl}/pair",
+                method="POST",
+                data=json.dumps({"pin": reg_ttl["pin"]}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_pair_ttl == 200, f"TTL local pair failed: {st_pair_ttl} {body_pair_ttl}"
+            tok_ttl = json.loads(body_pair_ttl)["bearer_token"]
+            hdrs_ttl = {"Content-Type": "application/json", "Authorization": f"Bearer {tok_ttl}"}
+
+            # Part A: long-running command exceeding 2.0s room_idle_ttl must NOT be killed by /health GC
+            long_res_box = {}
+            long_cmd = f'"{sys.executable}" -c "import time; time.sleep(3.0); print(\'LONG_CMD_OK\')"'
+
+            def _run_long():
+                st_l, _, raw_l = req_raw(
+                    f"{base_ttl}/mcp",
+                    method="POST",
+                    data=json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {"name": "run_command", "arguments": {"command": long_cmd, "timeout_sec": 15}},
+                    }).encode(),
+                    headers=hdrs_ttl,
+                )
+                long_res_box["status"] = st_l
+                long_res_box["raw"] = raw_l
+
+            t_long = threading.Thread(target=_run_long, daemon=True)
+            t_long.start()
+            time.sleep(2.3)
+            st_hc, _, body_hc = req_raw(f"{base_ttl}/health")
+            assert st_hc == 200 and json.loads(body_hc)["activeRooms"] >= 1, f"In-flight room was prematurely GCed: {body_hc}"
+            t_long.join(timeout=10)
+            assert long_res_box.get("status") == 200, f"Long command failed: {long_res_box}"
+            long_out = json.loads(json.loads(long_res_box["raw"])["result"]["content"][0]["text"])
+            assert long_out["ok"] and "LONG_CMD_OK" in long_out["stdout"], long_out
+
+            # Part B: idle room without inflight tasks expires after 2.0s; limb sees 404 and auto-re-registers
+            old_rid = reg_ttl["room_id"]
+            time.sleep(2.4)
+            st_exp, _, _ = req_raw(f"{base_ttl}/health")
+            assert st_exp == 200
+            st_old_tok, _, _ = req_raw(
+                f"{base_ttl}/mcp",
+                method="POST",
+                data=b'{"jsonrpc":"2.0","id":12,"method":"ping"}',
+                headers=hdrs_ttl,
+            )
+            assert st_old_tok == 401, f"Expected 401 after idle TTL expiry, got {st_old_tok}"
+
+            new_reg = None
+            for _ in range(50):
+                try:
+                    cand = json.loads(ready_ttl.read_text("utf-8"))
+                    if cand.get("room_id") and cand["room_id"] != old_rid:
+                        new_reg = cand
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            assert new_reg is not None, "Limb did not auto-re-register after 404 room expiry"
+            assert limb_ttl.poll() is None, "Limb exited instead of auto-re-registering"
+
+            st_pair2, _, body_pair2 = req_raw(
+                f"{base_ttl}/pair",
+                method="POST",
+                data=json.dumps({"pin": new_reg["pin"]}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_pair2 == 200, f"Re-registered room pair failed: {st_pair2} {body_pair2}"
+            tok2 = json.loads(body_pair2)["bearer_token"]
+            st_cmd2, _, raw_cmd2 = req_raw(
+                f"{base_ttl}/mcp",
+                method="POST",
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "tools/call",
+                    "params": {"name": "run_command", "arguments": {"command": "echo REREG_OK"}},
+                }).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok2}"},
+            )
+            assert st_cmd2 == 200
+            cmd2_out = json.loads(json.loads(raw_cmd2)["result"]["content"][0]["text"])
+            assert cmd2_out["ok"] and "REREG_OK" in cmd2_out["stdout"], cmd2_out
+            print("[PASS 11] In-flight GC protection + 404 limb auto-re-registration verified")
+        finally:
+            if limb_ttl.poll() is None:
+                limb_ttl.terminate()
+                try:
+                    limb_ttl.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    limb_ttl.kill()
+            srv_ttl.shutdown()
+            srv_ttl.server_close()
+
         print("ALL_E2E_TESTS_PASSED")
     finally:
         if limb_proc.poll() is None:

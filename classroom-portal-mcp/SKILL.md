@@ -19,7 +19,7 @@ This skill equips any **Cloud Sandbox, Mobile, Desktop, CLI, or Web AI Agent** (
 2. **Multi-Room Isolation, Dynamic Tunnel Rotation & Instant Self-Destruct**:
    - One Hub supports **multiple target PCs simultaneously** (`activeRooms >= 1`). Each machine running the one-liner receives an isolated `room_id`, a unique 6-digit one-time PIN (immediately rotated upon successful pairing; auto-rotated after 5 failed attempts), and scoped bearer tokens.
    - `hub_server.py` defaults to `--public-url auto`, dynamically inferring the public HTTPS base URL from incoming `X-Forwarded-Host` / `Host` headers — so you can start `hub_server.py` **before** opening any tunnel, and ephemeral tunnel domain rotations (`localhost.run` / `pinggy`) never break `/go` or require restarting the Hub.
-   - Closing the target PC's terminal window sends `/limb/disconnect` (or expires after `120s` idle TTL), immediately wiping the room and invalidating all tokens (`HTTP 401`).
+   - Closing the target PC's terminal window sends `/limb/disconnect` (or expires after `300s` idle TTL when no command is running), immediately wiping the room and invalidating all tokens (`HTTP 401`).
 3. **Zero-Domain Decentralized Rule (Essential When Sharing With Peers)**:
    - **Default & Recommended (`$0`, No Domain Required)**: Each user runs their own `hub_server.py` + ephemeral `:443` tunnel (`localhost.run` SSH tunnel or `cloudflared` Quick Tunnel). Every user gets an independent `:443` URL — zero domain cost, zero shared server maintenance, and zero cross-user correlation.
    - **Personal Custom Domain (`cloudflare/worker.js`)**: Reserve custom domains strictly for **single-user personal convenience** (fixed ultra-short command `irm https://your-domain/go | iex`, 24/7 serverless).
@@ -82,7 +82,15 @@ Next, open an outbound `:443` HTTPS tunnel using **Route A** (best for Cloud AI 
      ```
   3. **Known Cloudflared Log Diagnostics**:
      - `ICMP proxy` / `ping_group_range` / `socket: permission denied` warnings in unprivileged containers are **100% harmless** — ignore them.
-     - If the log prints `503 quick tunnel provisioning failed`, Cloudflare's Quick Tunnel API is rate-limiting your cloud datacenter ASN — **do NOT waste time tweaking flags; immediately switch to Route A (`localhost.run`) above**.
+     - If the log or CLI prints `429` (`Tunnelstore request failed 429`) or `503 quick tunnel provisioning failed`, Cloudflare's Quick Tunnel API is rate-limiting your cloud datacenter ASN — **do NOT waste time tweaking flags; immediately switch to Route A (`localhost.run`) above**.
+
+- **Mandatory Pre-Delivery Tunnel Health Gate (Do Before Sharing URL/TextDB)**:
+  - Verify `curl -fsS "$URL/health"` succeeds **3 consecutive times** and check `/tmp/portal_tunnel.log` for rate-limit warnings (`requests slowed` / `being slowed`) before giving the one-liner or `textdb.online` link to the user:
+    ```bash
+    ! grep -qiE "requests slowed|being slowed" /tmp/portal_tunnel.log \
+      && curl -fsS "$URL/health" && curl -fsS "$URL/health" && curl -fsS "$URL/health"
+    ```
+  - If `localhost.run` shows rate-limit throttling or `502`, kill that `ssh` tunnel PID and restart a fresh tunnel before handing it to the user.
 
 ### Step 2: Bootstrap the Target Classroom PC (Pure RAM, Zero Install)
 Give the user the generated one-liner for each target computer:
@@ -131,6 +139,7 @@ Ask the user for the 6-digit PIN shown on the target screen (dashes like `743-60
   ```bash
   curl -fsSL -X POST "https://api.textdb.online/update/" --data-urlencode "key=$NOTE_KEY" --data-urlencode "value=" >/dev/null
   ```
+  - **Post-Pair Live Probe**: Immediately after pairing, run one lightweight `run_command` (e.g., `Write-Output "PORTAL_OK"`) before starting real work to confirm the tunnel and classroom limb are actively exchanging tasks.
 - **Remote MCP Connectors (WorkBuddy / 豆包工作模式 MCP / Claude Web / ChatGPT Developer Mode)**:
   - Either paste the `one_paste_mcp_url` (`<TUNNEL_URL>/mcp/cp_at_...`) directly into your MCP client, or add `<TUNNEL_URL>/mcp` and enter the 6-digit PIN in the OAuth 2.0 popup.
 
@@ -174,5 +183,8 @@ Always enforce these rules when operating a Windows classroom / shadow-restored 
    - **Zero-BOM Writes & SQL `$$` Safety**: Keep `.bat` / `.ps1` **100% pure ASCII + CRLF (`\r\n`)**. Upload `.py` / `.sql` via `PUT /files/` or `UTF8Encoding($false)` (never `Set-Content -Encoding UTF8`). Wrap SQL containing `DELIMITER $$` in single-quoted Here-Strings (`@' ... '@`).
 5. **Binary Image Safety (Never Print Base64 to Terminal)**:
    - **NEVER print raw Base64 image strings to `stdout`** (terminal echo/truncation corrupts multimodal vision payloads and triggers `HTTP 400`). Save screenshots to `D:\work\screen.png` and download via `GET /files/<token>/?path=D:/work/screen.png`.
-6. **Avoid Safety-Filter False Positives**:
+6. **Avoid Safety-Filter False Positives & VDI Installer Kills**:
    - Do not embed inline C# `DllImport` blocks, raw Base64 decoders, or credential dumps inside PowerShell command strings. Upload clean, readable Python/SQL files via `PUT /files/` and execute them normally.
+   - **NEVER run `winget install` or MSI installers** on a shadow-restored classroom PC via `run_command` (installers can trigger AV or Seewo protection and terminate the active `classroom_limb.ps1` process tree). Extract portable `.zip` binaries into `D:\` instead.
+7. **Free `localhost.run` Large-File Limit**:
+   - Ephemeral `localhost.run` tunnels may stall or throttle `/files/` transfers above ~500 KB. Parse or extract large documents (`.docx`/`.xlsx`) on the classroom PC via CLI and return concise text, or deploy `cloudflare/worker.js` on a personal custom domain for large binary transfers.

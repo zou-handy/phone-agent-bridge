@@ -225,49 +225,115 @@ function Resolve-WorkspacePath([string]$RawPath) {
     return [System.IO.Path]::GetFullPath((Join-Path $DefaultCwd $RawPath))
 }
 
+$script:LimbSecret = ""
+$script:RoomId = ""
+$script:CurrentPin = ""
+$script:McpUrl = ""
+
+function Register-WithHub {
+    $osVer = [System.Environment]::OSVersion.VersionString
+    $reg = Invoke-HubJson "POST" "/limb/register" @{} @{
+        hostname = $env:COMPUTERNAME
+        os_info = $osVer
+        default_cwd = $DefaultCwd
+    } 15
+
+    if (-not $reg -or -not $reg.ok) {
+        return $false
+    }
+
+    $script:LimbSecret = [string]$reg.limb_secret
+    $script:RoomId = [string]$reg.room_id
+    $script:CurrentPin = [string]$reg.pin_formatted
+    $script:McpUrl = [string]$reg.mcp_endpoint
+
+    Write-Host ""
+    Write-Host ("  [6-DIGIT PAIRING PIN]  >>>  " + $script:CurrentPin + "  <<<") -ForegroundColor Green
+    Write-Host ("  [MCP CONNECTOR URL]    " + $script:McpUrl) -ForegroundColor Gray
+    Write-Host ("  [DEFAULT WORKSPACE]    " + $DefaultCwd) -ForegroundColor Gray
+    Write-Host "  Close this window when class ends -> instant self-destruct (0 residue)." -ForegroundColor DarkGray
+    Write-Host "------------------------------------------------------------------"
+    return $true
+}
+
 Write-Host "==================================================================" -ForegroundColor Cyan
 Write-Host "  Classroom Portal MCP - Zero-Residue Temporary Limb (v1.0.0)" -ForegroundColor Cyan
 Write-Host "  5 Minimal Tools + OAuth 2.0 + 6-Digit Screen PIN | 0 Account Residue" -ForegroundColor DarkCyan
 Write-Host "==================================================================" -ForegroundColor Cyan
 
-$osVer = [System.Environment]::OSVersion.VersionString
-$reg = Invoke-HubJson "POST" "/limb/register" @{} @{
-    hostname = $env:COMPUTERNAME
-    os_info = $osVer
-    default_cwd = $DefaultCwd
-} 15
-
-if (-not $reg.ok) {
+$initOk = $false
+try {
+    $initOk = Register-WithHub
+} catch {
+    $initOk = $false
+}
+if (-not $initOk) {
     Write-Host ("[!] Failed to register with Hub: " + $HubUrl) -ForegroundColor Red
     exit 1
 }
 
-$LimbSecret = [string]$reg.limb_secret
-$CurrentPin = [string]$reg.pin_formatted
-$McpUrl = [string]$reg.mcp_endpoint
-
-Write-Host ""
-Write-Host ("  [6-DIGIT PAIRING PIN]  >>>  " + $CurrentPin + "  <<<") -ForegroundColor Green
-Write-Host ("  [MCP CONNECTOR URL]    " + $McpUrl) -ForegroundColor Gray
-Write-Host ("  [DEFAULT WORKSPACE]    " + $DefaultCwd) -ForegroundColor Gray
-Write-Host "  Close this window when class ends -> instant self-destruct (0 residue)." -ForegroundColor DarkGray
-Write-Host "------------------------------------------------------------------"
+$backoffSec = 2
+$failCount = 0
 
 try {
     while ($true) {
         try {
-            $poll = Invoke-HubJson "POST" "/limb/poll" @{ "X-Limb-Secret" = $LimbSecret } @{} 35
+            $poll = Invoke-HubJson "POST" "/limb/poll" @{ "X-Limb-Secret" = $script:LimbSecret } @{} 35
+            $backoffSec = 2
+            $failCount = 0
         } catch {
-            Start-Sleep -Seconds 2
+            $ex = $_.Exception
+            $webEx = if ($ex -is [System.Net.WebException]) { $ex } elseif ($ex.InnerException -is [System.Net.WebException]) { $ex.InnerException } else { $null }
+            $statusCode = 0
+            if ($webEx -and $webEx.Response) {
+                try { $statusCode = [int]([System.Net.HttpWebResponse]$webEx.Response).StatusCode } catch {}
+                try { $webEx.Response.Close() } catch {}
+            }
+            if ($statusCode -eq 404) {
+                Write-Host "[WARN] Hub returned HTTP 404 (room expired or Hub restarted). Re-registering new room..." -ForegroundColor Yellow
+                $reRegOk = $false
+                try {
+                    $reRegOk = Register-WithHub
+                } catch {
+                    $reRegOk = $false
+                }
+                if ($reRegOk) {
+                    $backoffSec = 2
+                    $failCount = 0
+                } else {
+                    Start-Sleep -Seconds $backoffSec
+                    $backoffSec = [Math]::Min($backoffSec * 2, 30)
+                }
+                continue
+            }
+            $failCount += 1
+            if ($failCount -eq 1 -or ($failCount % 3) -eq 0) {
+                $errDetail = if ($statusCode -gt 0) { "HTTP " + $statusCode } else { $ex.Message }
+                Write-Host ("[WARN] Poll failed (" + $errDetail + ") - retrying in " + $backoffSec + "s...") -ForegroundColor DarkYellow
+            }
+            Start-Sleep -Seconds $backoffSec
+            $backoffSec = [Math]::Min($backoffSec * 2, 30)
             continue
         }
         if (-not $poll.ok) {
-            Write-Host "[!] Room closed on Hub. Exiting." -ForegroundColor Yellow
+            Write-Host "[WARN] Hub reported room closed. Re-registering new room..." -ForegroundColor Yellow
+            $reRegOk = $false
+            try {
+                $reRegOk = Register-WithHub
+            } catch {
+                $reRegOk = $false
+            }
+            if ($reRegOk) {
+                $backoffSec = 2
+                $failCount = 0
+                continue
+            }
+            Write-Host "[!] Room closed on Hub and re-registration failed. Exiting." -ForegroundColor Yellow
             break
         }
-        if ($poll.pin_note -and $poll.pin_formatted -ne $CurrentPin) {
-            $CurrentPin = [string]$poll.pin_formatted
-            Write-Host ("[PIN ROTATED] (" + $poll.pin_note + ") New Next-Client PIN: >>> " + $CurrentPin + " <<<") -ForegroundColor Cyan
+        if ($poll.pin_note -and $poll.pin_formatted -ne $script:CurrentPin) {
+            $script:CurrentPin = [string]$poll.pin_formatted
+            Write-Host ("[PIN ROTATED] (" + $poll.pin_note + ") New Next-Client PIN: >>> " + $script:CurrentPin + " <<<") -ForegroundColor Cyan
         }
         if ($poll.tasks) {
             foreach ($t in $poll.tasks) {
@@ -321,9 +387,15 @@ try {
                 } catch {
                     $res = @{ ok = $false; error = $_.Exception.Message }
                 }
-                try {
-                    Invoke-HubJson "POST" "/limb/reply" @{ "X-Limb-Secret" = $LimbSecret } @{ task_id = $tid; result = $res } 30 | Out-Null
-                } catch {}
+                foreach ($delay in @(1, 3, 6)) {
+                    try {
+                        Invoke-HubJson "POST" "/limb/reply" @{ "X-Limb-Secret" = $script:LimbSecret } @{ task_id = $tid; result = $res } 30 | Out-Null
+                        break
+                    } catch {
+                        Write-Host ("[WARN] /limb/reply failed (" + $_.Exception.Message + ") - retrying in " + $delay + "s...") -ForegroundColor DarkYellow
+                        Start-Sleep -Seconds $delay
+                    }
+                }
             }
         }
     }
@@ -335,6 +407,8 @@ try {
         } catch {}
     }
     try {
-        Invoke-HubJson "POST" "/limb/disconnect" @{ "X-Limb-Secret" = $LimbSecret } @{} 5 | Out-Null
+        if ($script:LimbSecret) {
+            Invoke-HubJson "POST" "/limb/disconnect" @{ "X-Limb-Secret" = $script:LimbSecret } @{} 5 | Out-Null
+        }
     } catch {}
 }

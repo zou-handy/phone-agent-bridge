@@ -33,7 +33,8 @@ SERVER_INFO = {"name": "classroom-portal-mcp", "version": "1.0.0"}
 SUPPORTED_MCP_PROTOCOLS = ["2025-03-26", "2024-11-05"]
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 64 * 1024 * 1024
-ROOM_IDLE_TTL_SEC = 120.0
+ROOM_IDLE_TTL_SEC = 300.0
+INFLIGHT_GC_GRACE_SEC = 660.0
 POLL_WAIT_SEC = 25.0
 MAX_PIN_STRIKES = 5
 MAX_ACTIVE_ROOMS = 32
@@ -186,12 +187,13 @@ def _valid_redirect_uri(uri: str) -> bool:
 class HubState:
     """In-memory ephemeral state for rooms, OAuth clients, auth codes, and scoped tokens (0 disk residue)."""
 
-    def __init__(self, public_base_url: str = "", allow_remote_pair: bool = False):
+    def __init__(self, public_base_url: str = "", allow_remote_pair: bool = False, room_idle_ttl: float = ROOM_IDLE_TTL_SEC):
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
         cleaned = (public_base_url or "").strip().rstrip("/")
         self.public_base_url = "" if cleaned.lower() == "auto" else cleaned
         self.allow_remote_pair = bool(allow_remote_pair)
+        self.room_idle_ttl = max(0.5, float(room_idle_ttl))
         self.last_seen_public_url = ""
         self.csrf_key = secrets.token_hex(32)
 
@@ -277,12 +279,14 @@ class HubState:
     def gc_locked(self):
         now = time.monotonic()
         now_wall = time.time()
-        dead_rooms = [
-            rid for rid, r in self.rooms.items()
-            if (now - r["last_seen"]) > ROOM_IDLE_TTL_SEC
-        ]
+        dead_rooms = []
+        for rid, r in self.rooms.items():
+            idle = now - r["last_seen"]
+            ttl = max(self.room_idle_ttl, INFLIGHT_GC_GRACE_SEC) if r.get("inflight") else self.room_idle_ttl
+            if idle > ttl:
+                dead_rooms.append(rid)
         for rid in dead_rooms:
-            self._destroy_room_locked(rid)
+            self._destroy_room_locked(rid, reason="idle_ttl")
 
         dead_codes = [c for c, v in self.oauth_codes.items() if v["exp"] < now_wall]
         for c in dead_codes:
@@ -295,7 +299,7 @@ class HubState:
         for th in dead_toks:
             self.tokens.pop(th, None)
 
-    def _destroy_room_locked(self, room_id: str):
+    def _destroy_room_locked(self, room_id: str, reason: str = "window_closed"):
         room = self.rooms.pop(room_id, None)
         if not room:
             return
@@ -303,8 +307,17 @@ class HubState:
             self.pin_to_room.pop(room["pin"], None)
         if room.get("limb_secret_hash"):
             self.limb_secret_to_room.pop(room["limb_secret_hash"], None)
+        if reason == "idle_ttl":
+            err_msg = (
+                f"Classroom limb heartbeat timed out ({int(self.room_idle_ttl)}s without poll "
+                "— check tunnel 502/rate-limit or whether classroom limb exited)."
+            )
+        elif reason == "capacity_evict":
+            err_msg = "Room evicted due to hub active room capacity limit."
+        else:
+            err_msg = "Classroom computer disconnected (window closed)."
         for req_entry in room.get("inflight", {}).values():
-            req_entry["error"] = "Classroom computer disconnected (window closed)."
+            req_entry["error"] = err_msg
             req_entry["done"] = True
         dead_toks = [th for th, v in self.tokens.items() if v["room_id"] == room_id]
         for th in dead_toks:
@@ -320,7 +333,7 @@ class HubState:
                     key=lambda r: r["created_at"],
                 )
                 if unpaired:
-                    self._destroy_room_locked(unpaired[0]["room_id"])
+                    self._destroy_room_locked(unpaired[0]["room_id"], reason="capacity_evict")
                 else:
                     raise OverflowError("Too many active paired rooms")
             room_id = "rm_" + secrets.token_hex(8)
@@ -463,10 +476,15 @@ class HubState:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     room["inflight"].pop(task_id, None)
-                    raise TimeoutError(f"等待机房电脑响应超时 ({int(timeout_sec)}s)")
+                    raise TimeoutError(
+                        f"等待机房电脑响应超时 ({int(timeout_sec)}s) — 请先检查公网隧道是否 502/限流，以及教室端窗口是否仍存活"
+                    )
                 self.cond.wait(timeout=min(rem, 2.0))
                 if room_id not in self.rooms:
-                    raise RuntimeError("机房受控端在执行期间断开。")
+                    raise RuntimeError(
+                        entry["error"]
+                        or "机房受控端在执行期间断开（可能是隧道 502 断连或教室端窗口/进程被关闭）。"
+                    )
 
             room = self.rooms.get(room_id)
             if room:
@@ -529,7 +547,7 @@ class HubState:
             rid = self.limb_secret_to_room.get(lhash)
             if not rid:
                 return False
-            self._destroy_room_locked(rid)
+            self._destroy_room_locked(rid, reason="window_closed")
             return True
 
 
@@ -1278,8 +1296,13 @@ def create_server(
     port: int = 8787,
     public_url: str = "",
     allow_remote_pair: bool = False,
+    room_idle_ttl: float = ROOM_IDLE_TTL_SEC,
 ) -> ThreadingHTTPServer:
-    hub = HubState(public_base_url=public_url, allow_remote_pair=allow_remote_pair)
+    hub = HubState(
+        public_base_url=public_url,
+        allow_remote_pair=allow_remote_pair,
+        room_idle_ttl=room_idle_ttl,
+    )
 
     class BoundHandler(PortalRequestHandler):
         pass
@@ -1348,13 +1371,25 @@ def main():
         action="store_true",
         help="Allow POST /pair through reverse proxies (disabled by default; remote Web clients use OAuth 2.0 /oauth/authorize)",
     )
+    ap.add_argument(
+        "--room-ttl",
+        type=float,
+        default=float(os.environ.get("PORTAL_ROOM_TTL", str(ROOM_IDLE_TTL_SEC))),
+        help=f"Idle room TTL in seconds without limb poll (default: {int(ROOM_IDLE_TTL_SEC)})",
+    )
     args = ap.parse_args()
 
     if args.stop:
         raise SystemExit(_stop_by_pidfiles([args.pidfile, args.tunnel_pidfile]))
 
     try:
-        srv = create_server(args.host, args.port, args.public_url, allow_remote_pair=args.allow_remote_pair)
+        srv = create_server(
+            args.host,
+            args.port,
+            args.public_url,
+            allow_remote_pair=args.allow_remote_pair,
+            room_idle_ttl=args.room_ttl,
+        )
     except OSError as e:
         if e.errno in (errno.EADDRINUSE, 98, 48, 10048):
             print(

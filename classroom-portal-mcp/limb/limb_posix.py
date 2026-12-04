@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -182,7 +183,7 @@ class PosixLimb:
             except Exception:
                 pass
 
-    def serve(self, ready_file: str = ""):
+    def register(self, ready_file: str = "") -> dict:
         reg = http_json(
             self.hub_url,
             "/limb/register",
@@ -198,15 +199,51 @@ class PosixLimb:
         print(f"[6-DIGIT PAIRING PIN] >>> {reg['pin_formatted']} <<< (MCP: {reg['mcp_endpoint']})", flush=True)
         if ready_file:
             Path(ready_file).write_text(json.dumps(reg), encoding="utf-8")
+        return reg
+
+    def serve(self, ready_file: str = ""):
+        self.register(ready_file=ready_file)
+        backoff_steps = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
+        fail_idx = 0
 
         try:
             while self.running:
                 try:
                     poll = http_json(self.hub_url, "/limb/poll", {}, {"X-Limb-Secret": self.limb_secret}, timeout=32.0)
-                except Exception:
-                    time.sleep(0.5)
+                    fail_idx = 0
+                except urllib.error.HTTPError as e:
+                    if e.code == 404 and self.running:
+                        print("[WARN] Hub returned HTTP 404 (room expired or Hub restarted). Re-registering new room...", flush=True)
+                        try:
+                            self.register(ready_file=ready_file)
+                            fail_idx = 0
+                        except Exception as reg_err:
+                            delay = backoff_steps[min(fail_idx, len(backoff_steps) - 1)]
+                            fail_idx += 1
+                            print(f"[WARN] Re-registration failed ({reg_err}) — retrying in {delay:.0f}s...", flush=True)
+                            time.sleep(delay)
+                        continue
+                    delay = backoff_steps[min(fail_idx, len(backoff_steps) - 1)]
+                    fail_idx += 1
+                    print(f"[WARN] Poll failed (HTTP {e.code}) — retrying in {delay:.0f}s...", flush=True)
+                    time.sleep(delay)
+                    continue
+                except Exception as e:
+                    delay = backoff_steps[min(fail_idx, len(backoff_steps) - 1)]
+                    fail_idx += 1
+                    if fail_idx == 1 or fail_idx % 3 == 0:
+                        print(f"[WARN] Poll failed ({e}) — retrying in {delay:.0f}s...", flush=True)
+                    time.sleep(delay)
                     continue
                 if not poll.get("ok"):
+                    if self.running:
+                        print("[WARN] Hub reported room closed. Re-registering new room...", flush=True)
+                        try:
+                            self.register(ready_file=ready_file)
+                            fail_idx = 0
+                            continue
+                        except Exception:
+                            pass
                     break
                 self.pin = poll.get("pin", self.pin)
                 for task in poll.get("tasks") or []:
@@ -215,10 +252,15 @@ class PosixLimb:
                         res = self.handle_task(task["op"], task.get("payload") or {})
                     except Exception as e:
                         res = {"ok": False, "error": str(e)}
-                    try:
-                        http_json(self.hub_url, "/limb/reply", {"task_id": tid, "result": res}, {"X-Limb-Secret": self.limb_secret}, timeout=20.0)
-                    except Exception:
-                        pass
+                    for delay in (1.0, 3.0, 6.0):
+                        try:
+                            http_json(self.hub_url, "/limb/reply", {"task_id": tid, "result": res}, {"X-Limb-Secret": self.limb_secret}, timeout=20.0)
+                            break
+                        except Exception as e:
+                            if not self.running:
+                                break
+                            print(f"[WARN] /limb/reply failed ({e}) — retrying in {delay:.0f}s...", flush=True)
+                            time.sleep(delay)
         finally:
             self.cleanup()
 

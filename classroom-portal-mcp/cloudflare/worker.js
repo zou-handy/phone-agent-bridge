@@ -118,7 +118,8 @@ export class PortalHubDO {
   gc() {
     const now = Date.now();
     for (const [rid, r] of this.rooms) {
-      if (now - r.lastSeen > 120000) this.destroyRoom(rid);
+      const ttl = r.inflight.size > 0 ? 660000 : 300000;
+      if (now - r.lastSeen > ttl) this.destroyRoom(rid, "idle_ttl");
     }
     for (const [c, v] of this.codes) {
       if (v.exp < now) this.codes.delete(c);
@@ -128,14 +129,18 @@ export class PortalHubDO {
     }
   }
 
-  destroyRoom(rid) {
+  destroyRoom(rid, reason = "window_closed") {
     const r = this.rooms.get(rid);
     if (!r) return;
     this.rooms.delete(rid);
     this.pinToRoom.delete(r.pin);
     this.secretToRoom.delete(r.secretHash);
     if (r.pollWaiter) r.pollWaiter({ ok: false, error: "room_closed" });
-    for (const [, waiter] of r.inflight) waiter.reject(new Error("Classroom disconnected"));
+    const errMsg =
+      reason === "idle_ttl"
+        ? "Classroom limb heartbeat timed out (300s without poll — check tunnel or whether classroom limb exited)"
+        : "Classroom disconnected (window closed)";
+    for (const [, waiter] of r.inflight) waiter.reject(new Error(errMsg));
   }
 
   rotatePin(r, note) {
@@ -253,7 +258,7 @@ export class PortalHubDO {
     if (path === "/limb/disconnect" && request.method === "POST") {
       const sh = await sha256Hex(request.headers.get("X-Limb-Secret") || "");
       const rid = this.secretToRoom.get(sh);
-      if (rid) this.destroyRoom(rid);
+      if (rid) this.destroyRoom(rid, "window_closed");
       return jsonResp(200, { ok: Boolean(rid) });
     }
 
