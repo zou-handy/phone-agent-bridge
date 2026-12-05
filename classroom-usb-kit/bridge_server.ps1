@@ -1,9 +1,15 @@
+param(
+    [string]$Serial = "",
+    [switch]$ProbeOnly
+)
+
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $port = if ($env:PC_BRIDGE_PORT) { [int]$env:PC_BRIDGE_PORT } else { 19999 }
 $webuiPort = if ($env:AGENT_WEBUI_PORT) { [int]$env:AGENT_WEBUI_PORT } else { 8765 }
+$preferredSerial = if ($Serial) { $Serial.Trim() } elseif ($env:PC_BRIDGE_SERIAL) { $env:PC_BRIDGE_SERIAL.Trim() } else { "" }
 
 $adbExe = Join-Path $scriptDir "adb.exe"
 if (-not (Test-Path -LiteralPath $adbExe)) {
@@ -13,51 +19,510 @@ if (-not (Test-Path -LiteralPath $adbExe)) {
     }
 }
 
-Write-Host "==================================================================" -ForegroundColor Cyan
-Write-Host "  Phone Agent Bridge - Zero-Login Classroom PC USB Limb (v1.0.0)" -ForegroundColor Cyan
-Write-Host "  Compatible: Operit | DSH-Go | Termux | Claude Code | Antigravity" -ForegroundColor DarkCyan
-Write-Host "==================================================================" -ForegroundColor Cyan
+$adbHelpers = {
+    function Invoke-AdbCommand {
+        param(
+            [Parameter(Mandatory = $true)][string]$AdbPath,
+            [Parameter(Mandatory = $true)][string[]]$Arguments,
+            [int]$TimeoutMs = 15000
+        )
+
+        $quotedArgs = ($Arguments | ForEach-Object {
+            if ($_ -eq "" -or $_ -match '[\s"]') {
+                '"' + ($_ -replace '"', '\"') + '"'
+            } else {
+                $_
+            }
+        }) -join ' '
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $AdbPath
+        $psi.Arguments = $quotedArgs
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        try {
+            [void]$proc.Start()
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $exited = $proc.WaitForExit($TimeoutMs)
+            if (-not $exited) {
+                try { $proc.Kill() } catch {}
+                return [PSCustomObject]@{
+                    ExitCode = -1
+                    Stdout   = ""
+                    Stderr   = ("adb timed out after " + $TimeoutMs + "ms: " + $quotedArgs)
+                }
+            }
+            $stdout = if ($stdoutTask.Wait(2000)) { $stdoutTask.Result } else { "" }
+            $stderr = if ($stderrTask.Wait(2000)) { $stderrTask.Result } else { "" }
+            return [PSCustomObject]@{
+                ExitCode = $proc.ExitCode
+                Stdout   = if ($null -ne $stdout) { $stdout } else { "" }
+                Stderr   = if ($null -ne $stderr) { $stderr } else { "" }
+            }
+        } finally {
+            $proc.Dispose()
+        }
+    }
+
+    function Resolve-AdbTarget {
+        param(
+            [Parameter(Mandatory = $true)][string]$AdbPath,
+            [string]$PreferredSerial = ""
+        )
+
+        $res = Invoke-AdbCommand -AdbPath $AdbPath -Arguments @("devices", "-l") -TimeoutMs 10000
+        if ($res.ExitCode -ne 0) {
+            $err = ($res.Stderr + "`n" + $res.Stdout).Trim()
+            return [PSCustomObject]@{
+                Ok           = $false
+                Serial       = $null
+                TargetArgs   = @()
+                Transport    = $null
+                TargetLabel  = ""
+                OnlineCount  = 0
+                Devices      = @()
+                Unauthorized = @()
+                Offline      = @()
+                Note         = ""
+                Error        = ("adb devices -l failed (exit=" + $res.ExitCode + "): " + $err)
+            }
+        }
+
+        $allDevices = New-Object System.Collections.ArrayList
+        $lines = $res.Stdout -split '\r\n|\r|\n'
+        foreach ($rawLine in $lines) {
+            $line = $rawLine.Trim()
+            if (-not $line) { continue }
+            if ($line -like "List of devices attached*") { continue }
+            if ($line.StartsWith("*")) { continue }
+
+            if ($line -match '^(\(no serial number\)|\S+)\s+(device|offline|unauthorized|authorizing|recovery|sideload|bootloader|host|no permissions)\b(.*)$') {
+                $devSerial = $Matches[1]
+                $devState  = $Matches[2]
+                $devMeta   = $Matches[3].Trim()
+
+                $isWireless = ($devSerial -match ':\d+$') -or ($devSerial -match '\._adb(-tls-connect)?\._tcp\.?$')
+                $isEmulator = ($devSerial -match '^emulator-\d+$')
+                $hasUsbMeta = ($devMeta -match '(^|\s)usb:')
+                $transport  = if ($hasUsbMeta -and -not $isWireless -and -not $isEmulator) {
+                    "usb"
+                } elseif ($isWireless) {
+                    "wireless"
+                } elseif ($isEmulator) {
+                    "emulator"
+                } else {
+                    "usb"
+                }
+
+                [void]$allDevices.Add([PSCustomObject]@{
+                    Serial    = $devSerial
+                    State     = $devState
+                    Transport = $transport
+                    Meta      = $devMeta
+                })
+            }
+        }
+
+        $devicesArr   = @($allDevices.ToArray())
+        $online       = @($devicesArr | Where-Object { $_.State -eq "device" })
+        $unauthorized = @($devicesArr | Where-Object { $_.State -eq "unauthorized" })
+        $offline      = @($devicesArr | Where-Object { $_.State -eq "offline" })
+
+        if ($online.Count -eq 0) {
+            $reason = "No online ADB device found."
+            if ($unauthorized.Count -gt 0) {
+                $uList = ($unauthorized | ForEach-Object { $_.Serial }) -join ", "
+                $reason = "ADB device unauthorized (" + $uList + "). Tap 'Allow USB Debugging' on phone."
+            } elseif ($offline.Count -gt 0) {
+                $oList = ($offline | ForEach-Object { $_.Serial }) -join ", "
+                $reason = "ADB device offline (" + $oList + "). Replug USB cable."
+            }
+            return [PSCustomObject]@{
+                Ok           = $false
+                Serial       = $null
+                TargetArgs   = @()
+                Transport    = $null
+                TargetLabel  = ""
+                OnlineCount  = 0
+                Devices      = $devicesArr
+                Unauthorized = $unauthorized
+                Offline      = $offline
+                Note         = ""
+                Error        = $reason
+            }
+        }
+
+        $chosen = $null
+        $note   = ""
+
+        if ($PreferredSerial) {
+            $match = @($online | Where-Object { $_.Serial -eq $PreferredSerial })
+            if ($match.Count -ge 1) {
+                $chosen = $match[0]
+                $note   = "Using pinned serial: " + $chosen.Serial
+            } else {
+                $onlineList = ($online | ForEach-Object { $_.Serial + "(" + $_.Transport + ")" }) -join ", "
+                return [PSCustomObject]@{
+                    Ok           = $false
+                    Serial       = $null
+                    TargetArgs   = @()
+                    Transport    = $null
+                    TargetLabel  = ""
+                    OnlineCount  = $online.Count
+                    Devices      = $devicesArr
+                    Unauthorized = $unauthorized
+                    Offline      = $offline
+                    Note         = ""
+                    Error        = ("Pinned serial '" + $PreferredSerial + "' is not online. Online devices: " + $onlineList)
+                }
+            }
+        }
+
+        if (-not $chosen) {
+            $usbOnline  = @($online | Where-Object { $_.Transport -eq "usb" })
+            $wifiOnline = @($online | Where-Object { $_.Transport -eq "wireless" })
+            $emuOnline  = @($online | Where-Object { $_.Transport -eq "emulator" })
+
+            if ($usbOnline.Count -eq 1) {
+                $chosen = $usbOnline[0]
+                if ($online.Count -gt 1) {
+                    $others = ($online | Where-Object { $_.Serial -ne $chosen.Serial } | ForEach-Object { $_.Serial + "(" + $_.Transport + ")" }) -join ", "
+                    $note = "Multiple ADB devices online (" + $online.Count + "); preferring physical USB serial " + $chosen.Serial + " (ignoring: " + $others + ")"
+                }
+            } elseif ($usbOnline.Count -gt 1) {
+                $chosen = $usbOnline[0]
+                $usbList = ($usbOnline | ForEach-Object { $_.Serial }) -join ", "
+                $note = "Multiple physical USB devices online (" + $usbList + "); selecting first USB serial " + $chosen.Serial + ' (set $env:PC_BRIDGE_SERIAL or -Serial to override)'
+            } elseif ($wifiOnline.Count -eq 1) {
+                $chosen = $wifiOnline[0]
+                $note = "No physical USB device online; falling back to sole wireless ADB device: " + $chosen.Serial
+                if ($unauthorized.Count -gt 0) {
+                    $uList = ($unauthorized | ForEach-Object { $_.Serial }) -join ", "
+                    $note = $note + " (unauthorized device also present: " + $uList + ")"
+                }
+            } elseif ($wifiOnline.Count -gt 1) {
+                $wList = ($wifiOnline | ForEach-Object { $_.Serial }) -join ", "
+                return [PSCustomObject]@{
+                    Ok           = $false
+                    Serial       = $null
+                    TargetArgs   = @()
+                    Transport    = $null
+                    TargetLabel  = ""
+                    OnlineCount  = $online.Count
+                    Devices      = $devicesArr
+                    Unauthorized = $unauthorized
+                    Offline      = $offline
+                    Note         = ""
+                    Error        = ("Multiple wireless ADB devices online (" + $wList + ') and no physical USB device found. Plug in USB or set $env:PC_BRIDGE_SERIAL.')
+                }
+            } elseif ($emuOnline.Count -ge 1) {
+                $chosen = $emuOnline[0]
+                $note = "No physical USB/wireless device online; selecting emulator: " + $chosen.Serial
+            }
+        }
+
+        $targetArgs = if ($chosen.Serial -and $chosen.Serial -ne "(no serial number)") {
+            @("-s", $chosen.Serial)
+        } elseif ($chosen.Transport -eq "usb") {
+            @("-d")
+        } else {
+            @("-s", $chosen.Serial)
+        }
+
+        $targetLabel = $chosen.Transport + " " + ($targetArgs -join " ")
+        return [PSCustomObject]@{
+            Ok           = $true
+            Serial       = $chosen.Serial
+            TargetArgs   = $targetArgs
+            Transport    = $chosen.Transport
+            TargetLabel  = $targetLabel
+            OnlineCount  = $online.Count
+            Devices      = $devicesArr
+            Unauthorized = $unauthorized
+            Offline      = $offline
+            Note         = $note
+            Error        = ""
+        }
+    }
+
+    function Sync-AdbTunnels {
+        param(
+            [Parameter(Mandatory = $true)][string]$AdbPath,
+            [Parameter(Mandatory = $true)]$Target,
+            [Parameter(Mandatory = $true)][int]$BridgePort,
+            [Parameter(Mandatory = $true)][int]$UiPort,
+            [switch]$ForceRebind
+        )
+
+        $tArgs      = @($Target.TargetArgs)
+        $revSpec    = "tcp:" + $BridgePort
+        $uiSpec     = "tcp:" + $UiPort
+        $revPattern = '(^|\s)' + [regex]::Escape($revSpec) + '\s+' + [regex]::Escape($revSpec) + '(\s|$)'
+
+        $reverseOk     = $false
+        $reverseError  = ""
+        $reverseReused = $false
+
+        if (-not $ForceRebind) {
+            $revListRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("reverse", "--list")) -TimeoutMs 10000
+            if ($revListRes.ExitCode -eq 0 -and ($revListRes.Stdout -match $revPattern)) {
+                $reverseOk = $true
+                $reverseReused = $true
+            }
+        }
+
+        if (-not $reverseOk) {
+            $revRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("reverse", $revSpec, $revSpec)) -TimeoutMs 10000
+            $revCombined = ($revRes.Stderr + "`n" + $revRes.Stdout).Trim()
+            if ($revRes.ExitCode -eq 0 -and ($revCombined -notmatch '(?i)\berror:')) {
+                $verifyRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("reverse", "--list")) -TimeoutMs 10000
+                if ($verifyRes.ExitCode -eq 0 -and ($verifyRes.Stdout -match $revPattern)) {
+                    $reverseOk = $true
+                } elseif ($verifyRes.ExitCode -eq 0) {
+                    $reverseOk = $false
+                    $reverseError = "adb reverse exited 0 but " + $revSpec + " was not present in reverse --list"
+                } else {
+                    $reverseOk = $false
+                    $verifyErr = ($verifyRes.Stderr + "`n" + $verifyRes.Stdout).Trim()
+                    $reverseError = "adb reverse --list verify failed (exit=" + $verifyRes.ExitCode + "): " + $verifyErr
+                }
+            } else {
+                $reverseOk = $false
+                $errDetail = if ($revCombined) { "; " + $revCombined } else { "" }
+                $reverseError = "exit=" + $revRes.ExitCode + $errDetail
+            }
+        }
+
+        $forwardOk     = $false
+        $forwardError  = ""
+        $forwardReused = $false
+
+        if (-not $ForceRebind -and $Target.Serial -and $Target.Serial -ne "(no serial number)") {
+            $fwdPattern = '(?m)^' + [regex]::Escape($Target.Serial) + '\s+' + [regex]::Escape($uiSpec) + '\s+' + [regex]::Escape($uiSpec) + '(\s|$)'
+            $fwdListRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", "--list")) -TimeoutMs 10000
+            if ($fwdListRes.ExitCode -eq 0 -and ($fwdListRes.Stdout -match $fwdPattern)) {
+                $forwardOk = $true
+                $forwardReused = $true
+            }
+        }
+
+        if (-not $forwardOk) {
+            $fwdRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", $uiSpec, $uiSpec)) -TimeoutMs 10000
+            $fwdCombined = ($fwdRes.Stderr + "`n" + $fwdRes.Stdout).Trim()
+            if ($fwdRes.ExitCode -eq 0 -and ($fwdCombined -notmatch '(?i)\berror:')) {
+                $forwardOk = $true
+            } else {
+                $forwardOk = $false
+                $fwdErrDetail = if ($fwdCombined) { "; " + $fwdCombined } else { "" }
+                $forwardError = "exit=" + $fwdRes.ExitCode + $fwdErrDetail
+            }
+        }
+
+        return [PSCustomObject]@{
+            ReverseOk     = $reverseOk
+            ReverseError  = $reverseError
+            ReverseReused = $reverseReused
+            ForwardOk     = $forwardOk
+            ForwardError  = $forwardError
+            ForwardReused = $forwardReused
+        }
+    }
+}
+
+. $adbHelpers
+
+if (-not $ProbeOnly) {
+    Write-Host "==================================================================" -ForegroundColor Cyan
+    Write-Host "  Phone Agent Bridge - Zero-Login Classroom PC USB Limb (v1.1.0)" -ForegroundColor Cyan
+    Write-Host "  Compatible: Operit | DSH-Go | Termux | Claude Code | Antigravity" -ForegroundColor DarkCyan
+    Write-Host "==================================================================" -ForegroundColor Cyan
+}
 
 if (-not (Test-Path -LiteralPath $adbExe)) {
-    Write-Host "[!] adb.exe not found in current folder or system PATH!" -ForegroundColor Red
-    Write-Host "    Fix A: Download Classroom_USB_Kit_v1.0.0.zip (bundles official adb.exe) from:" -ForegroundColor Yellow
+    Write-Host "[FAIL] adb.exe not found in current folder or system PATH!" -ForegroundColor Red
+    Write-Host "    Fix A: Download Classroom_USB_Kit zip (bundles official adb.exe) from:" -ForegroundColor Yellow
     Write-Host "           https://github.com/zou-handy/phone-agent-bridge/releases/latest" -ForegroundColor Yellow
     Write-Host "    Fix B: Copy adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll from Google platform-tools here." -ForegroundColor Yellow
+    if (-not $ProbeOnly) { Pause }
+    exit 1
+}
+
+if ($ProbeOnly) {
+    $probe = Resolve-AdbTarget -AdbPath $adbExe -PreferredSerial $preferredSerial
+    Write-Host ("[Probe] adb.exe: " + $adbExe) -ForegroundColor Cyan
+    if ($probe.Devices.Count -eq 0) {
+        Write-Host "[Probe] Devices: (none)" -ForegroundColor Yellow
+    } else {
+        Write-Host ("[Probe] Devices (" + $probe.Devices.Count + "):") -ForegroundColor Cyan
+        foreach ($d in $probe.Devices) {
+            $metaPart = if ($d.Meta) { " meta=(" + $d.Meta + ")" } else { "" }
+            Write-Host ("  - serial=" + $d.Serial + " state=" + $d.State + " transport=" + $d.Transport + $metaPart)
+        }
+    }
+    if ($probe.Ok) {
+        if ($probe.Note) { Write-Host ("[Probe] [INFO] " + $probe.Note) -ForegroundColor DarkCyan }
+        Write-Host ("[Probe] [OK] Selected target: " + $probe.TargetLabel) -ForegroundColor Green
+        $revCheck = Invoke-AdbCommand -AdbPath $adbExe -Arguments (@($probe.TargetArgs) + @("reverse", "--list")) -TimeoutMs 10000
+        $revSummary = ($revCheck.Stdout.Trim() -replace '(\r?\n)+', ' | ')
+        Write-Host ("[Probe] reverse --list (exit=" + $revCheck.ExitCode + "): " + $revSummary) -ForegroundColor Gray
+        exit 0
+    } else {
+        Write-Host ("[Probe] [FAIL] " + $probe.Error) -ForegroundColor Red
+        exit 1
+    }
+}
+
+Write-Host "[1/2] Waiting for phone ADB debugging (USB preferred; tap Allow USB Debugging on phone if prompted)..." -ForegroundColor Yellow
+try {
+    Start-Process -FilePath $adbExe -ArgumentList "start-server" -Wait -NoNewWindow -ErrorAction SilentlyContinue
+} catch {}
+
+$target = $null
+$lastWaitMsg = ""
+while ($true) {
+    $target = Resolve-AdbTarget -AdbPath $adbExe -PreferredSerial $preferredSerial
+    if ($target.Ok) {
+        break
+    }
+    if ($target.Error -ne $lastWaitMsg) {
+        Write-Host ("[WAIT] " + $target.Error) -ForegroundColor DarkYellow
+        $lastWaitMsg = $target.Error
+    }
+    Start-Sleep -Seconds 1
+}
+
+if ($target.Note) {
+    Write-Host ("[INFO] " + $target.Note) -ForegroundColor DarkCyan
+}
+
+$tunnelRes = $null
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    $tunnelRes = Sync-AdbTunnels -AdbPath $adbExe -Target $target -BridgePort $port -UiPort $webuiPort -ForceRebind
+    if ($tunnelRes.ReverseOk) { break }
+    if ($attempt -lt 3) { Start-Sleep -Seconds 1 }
+}
+
+if ($tunnelRes.ReverseOk) {
+    Write-Host ("[OK] ADB reverse tunnel active (" + $target.TargetLabel + "): Phone 127.0.0.1:" + $port + " -> PC 127.0.0.1:" + $port) -ForegroundColor Green
+} else {
+    Write-Host ("[FAIL] ADB reverse tunnel FAILED (" + $target.TargetLabel + "): " + $tunnelRes.ReverseError) -ForegroundColor Red
+    Write-Host "       Check USB cable / ADB authorization. Watchdog will keep retrying every 2s." -ForegroundColor Yellow
+}
+
+if ($tunnelRes.ForwardOk) {
+    Write-Host ("[OK] Optional stateless WebUI forward (" + $target.TargetLabel + "): http://127.0.0.1:" + $webuiPort + "/ (zero login residue on PC)") -ForegroundColor Cyan
+} else {
+    Write-Host ("[FAIL] Optional WebUI forward failed (" + $target.TargetLabel + ", tcp:" + $webuiPort + "): " + $tunnelRes.ForwardError) -ForegroundColor Yellow
+}
+
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add(("http://127.0.0.1:" + $port + "/"))
+try {
+    $listener.Start()
+} catch {
+    Write-Host ("[FAIL] Cannot bind http://127.0.0.1:" + $port + "/ : " + $_.Exception.Message) -ForegroundColor Red
+    Write-Host "       Another bridge_server.ps1 instance may already be running on this port." -ForegroundColor Yellow
     Pause
     exit 1
 }
 
-Write-Host "[1/2] Waiting for phone USB debugging (Tap Allow USB Debugging on phone if prompted)..." -ForegroundColor Yellow
-& $adbExe wait-for-device
-& $adbExe reverse "tcp:$port" "tcp:$port" | Out-Null
-& $adbExe forward "tcp:$webuiPort" "tcp:$webuiPort" 2>$null | Out-Null
-Write-Host ("[OK] USB reverse tunnel active: Phone 127.0.0.1:" + $port + " -> PC 127.0.0.1:" + $port) -ForegroundColor Green
-Write-Host ("[OK] Optional stateless WebUI forward: http://127.0.0.1:" + $webuiPort + "/ (zero login residue on PC)") -ForegroundColor Cyan
-
-$watchdogJob = Start-Job -ScriptBlock {
-    param($adbPath, $bridgePort, $uiPort)
-    while ($true) {
+$logQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$stopEvent = New-Object System.Threading.ManualResetEventSlim($false)
+$watchdogRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+$watchdogRunspace.Open()
+$watchdogPs = [powershell]::Create()
+$watchdogPs.Runspace = $watchdogRunspace
+[void]$watchdogPs.AddScript($adbHelpers.ToString())
+[void]$watchdogPs.AddStatement().AddScript({
+    param($adbPath, $bridgePort, $uiPort, $prefSerial, $initialSerial, $initialReverseOk, $initialForwardOk, $queue, $stopEvt)
+    $lastSerial = $initialSerial
+    $lastReverseOk = [bool]$initialReverseOk
+    $lastStatusKey = if ($initialReverseOk) { "ok:" + $initialSerial + ":" + [bool]$initialForwardOk } else { "" }
+    while (-not $stopEvt.Wait(2000)) {
         try {
-            & $adbPath wait-for-device 2>$null
-            & $adbPath reverse ("tcp:" + $bridgePort) ("tcp:" + $bridgePort) 2>$null | Out-Null
-            & $adbPath forward ("tcp:" + $uiPort) ("tcp:" + $uiPort) 2>$null | Out-Null
-        } catch {}
-        Start-Sleep -Seconds 2
-    }
-} -ArgumentList $adbExe, $port, $webuiPort
+            $t = Resolve-AdbTarget -AdbPath $adbPath -PreferredSerial $prefSerial
+            if (-not $t.Ok) {
+                $key = "wait:" + $t.Error
+                if ($key -ne $lastStatusKey) {
+                    $queue.Enqueue("[Watchdog] [WAIT] " + $t.Error)
+                    $lastStatusKey = $key
+                }
+                $lastSerial = ""
+                $lastReverseOk = $false
+                continue
+            }
 
-$listener = New-Object System.Net.HttpListener
-$listener.Prefixes.Add(("http://127.0.0.1:" + $port + "/"))
-$listener.Start()
+            $force = ($t.Serial -ne $lastSerial) -or (-not $lastReverseOk)
+            $sync = Sync-AdbTunnels -AdbPath $adbPath -Target $t -BridgePort $bridgePort -UiPort $uiPort -ForceRebind:$force
+
+            if ($sync.ReverseOk) {
+                $key = "ok:" + $t.Serial + ":" + $sync.ForwardOk
+                if ($key -ne $lastStatusKey -or $force) {
+                    $fwdNote = if ($sync.ForwardOk) { "WebUI forward OK" } else { "WebUI forward FAIL (" + $sync.ForwardError + ")" }
+                    $queue.Enqueue("[Watchdog] [OK] Reverse tunnel active (" + $t.TargetLabel + "); " + $fwdNote)
+                    $lastStatusKey = $key
+                }
+                $lastSerial = $t.Serial
+                $lastReverseOk = $true
+            } else {
+                $key = "fail:" + $t.Serial + ":" + $sync.ReverseError
+                if ($key -ne $lastStatusKey) {
+                    $queue.Enqueue("[Watchdog] [FAIL] Reverse tunnel failed (" + $t.TargetLabel + "): " + $sync.ReverseError)
+                    $lastStatusKey = $key
+                }
+                $lastSerial = $t.Serial
+                $lastReverseOk = $false
+            }
+        } catch {
+            $key = "ex:" + $_.Exception.Message
+            if ($key -ne $lastStatusKey) {
+                $queue.Enqueue("[Watchdog] [FAIL] Exception: " + $_.Exception.Message)
+                $lastStatusKey = $key
+            }
+            $lastReverseOk = $false
+        }
+    }
+}).AddArgument($adbExe).AddArgument($port).AddArgument($webuiPort).AddArgument($preferredSerial).AddArgument($target.Serial).AddArgument($tunnelRes.ReverseOk).AddArgument($tunnelRes.ForwardOk).AddArgument($logQueue).AddArgument($stopEvent)
+$watchdogHandle = $watchdogPs.BeginInvoke()
 
 $defaultRoot = if (Test-Path -LiteralPath "D:\") { "D:\" } else { $env:USERPROFILE }
-Write-Host ("[2/2] Bridge Server READY on http://127.0.0.1:" + $port + "/ (default cwd: " + $defaultRoot + ")") -ForegroundColor Green
-Write-Host "      Unplug/replug USB anytime (2s auto-heal). Close window or unplug when class ends." -ForegroundColor Gray
+$readyTag = if ($tunnelRes.ReverseOk) { "READY" } else { "LISTENING (ADB reverse tunnel NOT active yet)" }
+$readyColor = if ($tunnelRes.ReverseOk) { "Green" } else { "Yellow" }
+Write-Host ("[2/2] Bridge Server " + $readyTag + " on http://127.0.0.1:" + $port + "/ (default cwd: " + $defaultRoot + ")") -ForegroundColor $readyColor
+Write-Host "      Unplug/replug USB anytime (2s auto-heal, USB-first). Close window or unplug when class ends." -ForegroundColor Gray
 Write-Host "------------------------------------------------------------------"
 
 try {
+    $ctxTask = $null
     while ($listener.IsListening) {
-        $context = $listener.GetContext()
+        if ($null -eq $ctxTask) {
+            $ctxTask = $listener.GetContextAsync()
+        }
+        while (-not $ctxTask.Wait(1000)) {
+            $msgStr = $null
+            while ($logQueue.TryDequeue([ref]$msgStr)) {
+                if ($msgStr.Contains("[FAIL]")) {
+                    Write-Host $msgStr -ForegroundColor Red
+                } elseif ($msgStr.Contains("[WAIT]")) {
+                    Write-Host $msgStr -ForegroundColor DarkYellow
+                } else {
+                    Write-Host $msgStr -ForegroundColor DarkGreen
+                }
+            }
+            if (-not $listener.IsListening) { break }
+        }
+        if (-not $listener.IsListening) { break }
+        $context = $ctxTask.GetAwaiter().GetResult()
+        $ctxTask = $null
+
         $req = $context.Request
         $resp = $context.Response
         $route = $req.Url.AbsolutePath
@@ -187,7 +652,11 @@ try {
         $resp.Close()
     }
 } finally {
-    Stop-Job $watchdogJob -ErrorAction SilentlyContinue
-    Remove-Job $watchdogJob -Force -ErrorAction SilentlyContinue
-    $listener.Stop()
+    try { $stopEvent.Set() } catch {}
+    try { $watchdogPs.Stop() } catch {}
+    try { $watchdogPs.Dispose() } catch {}
+    try { $watchdogRunspace.Close() } catch {}
+    try { $watchdogRunspace.Dispose() } catch {}
+    try { $stopEvent.Dispose() } catch {}
+    try { $listener.Stop() } catch {}
 }
