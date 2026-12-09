@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dev dependencies
+        run: uv sync --extra dev
+        timeout-minutes: 5
+
+      - name: Lint
+        run: uv run ruff check phone_agent_bridge tests
+        timeout-minutes: 5
+
+      - name: Test
+        run: uv run pytest -v
+        timeout-minutes: 10
+
+      - name: Build and verify isolated wheel
+        run: |
+          uv build
+          uv venv --python "${{ matrix.python-version }}" /tmp/wheel-smoke-venv
+          uv pip install --python /tmp/wheel-smoke-venv/bin/python dist/*.whl
+          cd /tmp
+          /tmp/wheel-smoke-venv/bin/phone-agent-bridge --version
+          /tmp/wheel-smoke-venv/bin/phone-agent-bridge doctor --json > /tmp/doctor.json
+          /tmp/wheel-smoke-venv/bin/python -c 'import json; d=json.load(open("/tmp/doctor.json")); assert d["ok"] and d["data"]["mode"]=="wheel", d'
+          /tmp/wheel-smoke-venv/bin/portal-hub --help >/dev/null
+          /tmp/wheel-smoke-venv/bin/pc-run --help >/dev/null
+          /tmp/wheel-smoke-venv/bin/phone-agent-bridge usb-kit export /tmp/wheel-usb-kit --json
+        timeout-minutes: 5

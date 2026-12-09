@@ -1,0 +1,99 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "phone-agent-bridge"
+version = "1.1.0"
+description = "Zero-login :443 6-digit PIN MCP bridge & 10ms USB takeover kit for controlling public/classroom PCs from mobile or cloud AI agents"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "zou-handy", email = "zou-handy@users.noreply.github.com" }]
+keywords = [
+    "mcp",
+    "ai-agent",
+    "cli",
+    "remote-control",
+    "usb-bridge",
+    "classroom",
+    "adb",
+    "windows",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+# 100% Python standard library at runtime — installs cleanly even on slow campus networks.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/zou-handy/phone-agent-bridge"
+Repository = "https://github.com/zou-handy/phone-agent-bridge"
+Issues = "https://github.com/zou-handy/phone-agent-bridge/issues"
+
+[project.scripts]
+phone-agent-bridge = "phone_agent_bridge.cli:main"
+portal-hub = "phone_agent_bridge.cli:main_hub"
+pc-run = "phone_agent_bridge.cli:main_pc_run"
+
+[tool.hatch.build.targets.wheel]
+packages = ["phone_agent_bridge"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"classroom-portal-mcp/hub_server.py" = "phone_agent_bridge/_bundled/portal/hub_server.py"
+"classroom-portal-mcp/limb/classroom_limb.ps1" = "phone_agent_bridge/_bundled/portal/limb/classroom_limb.ps1"
+"classroom-portal-mcp/limb/limb_posix.py" = "phone_agent_bridge/_bundled/portal/limb/limb_posix.py"
+"classroom-portal-mcp/limb/start_classroom_portal.bat" = "phone_agent_bridge/_bundled/portal/limb/start_classroom_portal.bat"
+"classroom-portal-mcp/SKILL.md" = "phone_agent_bridge/_bundled/portal/SKILL.md"
+"classroom-portal-mcp/USAGE.md" = "phone_agent_bridge/_bundled/portal/USAGE.md"
+"classroom-portal-mcp/WINDOWS_VDI_PITFALLS.md" = "phone_agent_bridge/_bundled/portal/WINDOWS_VDI_PITFALLS.md"
+"classroom-portal-mcp/cloudflare/worker.js" = "phone_agent_bridge/_bundled/portal/cloudflare/worker.js"
+"classroom-portal-mcp/cloudflare/wrangler.toml" = "phone_agent_bridge/_bundled/portal/cloudflare/wrangler.toml"
+"classroom-usb-kit/bridge_server.ps1" = "phone_agent_bridge/_bundled/usb/bridge_server.ps1"
+"classroom-usb-kit/start_bridge.bat" = "phone_agent_bridge/_bundled/usb/start_bridge.bat"
+"classroom-usb-kit/1_开启电脑被控桥(插线双击即可).bat" = "phone_agent_bridge/_bundled/usb/1_开启电脑被控桥(插线双击即可).bat"
+"classroom-usb-kit/SKILL.md" = "phone_agent_bridge/_bundled/usb/SKILL.md"
+"classroom-usb-kit/phone-side/pc-run" = "phone_agent_bridge/_bundled/usb/pc_run.py"
+"scripts/es_sqlite_cache.py" = "phone_agent_bridge/_bundled/scripts/es_sqlite_cache.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/phone_agent_bridge",
+    "/classroom-portal-mcp",
+    "/classroom-usb-kit",
+    "/scripts",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+    "/.gitattributes",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+include = ["phone_agent_bridge/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

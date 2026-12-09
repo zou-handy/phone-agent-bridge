@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 *.db
 *.part
+dist/
+build/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
