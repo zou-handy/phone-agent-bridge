@@ -2,11 +2,45 @@
 
 > **不装软件、不登账号、不用公网 IP：敲一条命令让教室公用电脑变成「听令干活、关窗失忆」的临时外肢——同时支持「手机豆包（工作模式）/ WorkBuddy / Claude Code `:443` 六位配对码免线接管」与「充电线 `10ms` 离线回环直连」**
 
+[![PyPI](https://img.shields.io/pypi/v/phone-agent-bridge?style=flat-square&color=0284c7)](https://pypi.org/project/phone-agent-bridge/)
+[![CI](https://github.com/zou-handy/phone-agent-bridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zou-handy/phone-agent-bridge/actions/workflows/ci.yml)
 [![Bilibili Demo](https://img.shields.io/badge/B站80秒真机实测-BV1sB1Tz8Ez1%20(点击在线播放)-fb7299?style=flat-square&logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1sB1Tz8Ez1)
 [![Release v1.0.0](https://img.shields.io/badge/Release-v1.0.0%20(3.9MB%20Ready--to--Use%20Zip)-16a34a?style=flat-square)](https://github.com/zou-handy/phone-agent-bridge/releases/tag/v1.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb?style=flat-square)](LICENSE)
 [![Agents](https://img.shields.io/badge/Agents-豆包工作模式%20%7C%20WorkBuddy%20%7C%20Claude%20Code%20%7C%20Operit%20%7C%20DSH--Go%20%7C%20AGY-7c3aed?style=flat-square)](#)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%2013--16-0d9488?style=flat-square)](#)
+
+---
+
+## 极速安装（PyPI / `uv` / `pip` · 控制端）
+
+推荐直接通过 PyPI 安装（`83.9 KB` 纯 Python 标准库、零第三方运行时依赖，要求 Python `>= 3.10`，无需 `git clone` 也不受海外代理延迟影响）：
+
+```bash
+# 推荐：uv 全局工具安装，或标准 pip 安装
+uv tool install phone-agent-bridge
+# 或
+pip install phone-agent-bridge
+
+# 国内校园网 / 云沙箱加速（清华 PyPI 镜像）
+uv tool install -i https://pypi.tuna.tsinghua.edu.cn/simple phone-agent-bridge
+# 或
+pip install -i https://pypi.tuna.tsinghua.edu.cn/simple phone-agent-bridge
+
+# 宿主电脑 Python 版本低于 3.10 时，用 uvx 免污染试跑
+uvx --python 3.12 phone-agent-bridge doctor
+```
+
+安装后自动提供 3 个全局命令入口：
+
+- `phone-agent-bridge`：统一主入口（支持 `hub` / `limb` / `pc-run` / `usb-kit export <dir>` / `skill [portal|usb]` / `es-cache` / `doctor`）
+- `portal-hub`：`:443` 隧道 MCP Hub 快捷入口（等价 `phone-agent-bridge hub`）
+- `pc-run`：`10ms` USB 反控快捷入口（等价 `phone-agent-bridge pc-run`）
+
+**控制端与被控端分工**：
+
+- **控制端（手机终端容器 / 云服务器 / 电脑控电脑）**：通过上方 PyPI 命令一行安装，直接启动 `portal-hub`、`pc-run` 或导出内置 `SKILL.md`（`phone-agent-bridge skill portal` / `usb`）。
+- **被控教室 Windows 电脑**：**依然 0 Python、0 安装**——`:443` 隧道模式直接按 `Win + R` 执行 PowerShell `/go | iex`；USB 离线模式可直接用 `phone-agent-bridge usb-kit export <目标目录>` 导出纯 ASCII CRLF 脚本（补入官方 `adb.exe` 等 3 个文件即可），或直接下载 [GitHub Releases](https://github.com/zou-handy/phone-agent-bridge/releases) 预装 Zip。
 
 ---
 
