@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "phone-agent-bridge"
-version = "1.2.0"
+version = "1.2.1"
 description = "Zero-login :443 6-digit PIN MCP bridge & 10ms USB takeover kit for controlling public/classroom PCs from mobile or cloud AI agents"
 readme = "README.md"
 license = "MIT"
