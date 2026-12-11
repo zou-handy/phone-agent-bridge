@@ -197,6 +197,18 @@ def test_pc_run_mock_http_roundtrip(tmp_path: Path) -> None:
             srv.shutdown()
 
 
+def test_decoupled_usb_kit_defaults() -> None:
+    bridge_txt = resolve_asset("usb_bridge_ps1").read_text(encoding="ascii")
+    assert "[switch]$WithWebUI" in bridge_txt
+    assert "$webuiPort = if ($WithWebUI)" in bridge_txt
+    assert '"reverse", "--remove"' in bridge_txt
+
+    tunnel_txt = resolve_asset("usb_tunnel_ps1").read_text(encoding="ascii")
+    assert 'ValidateSet("webui", "clear")' in tunnel_txt
+    assert "--no-proxy-server" in tunnel_txt
+    assert '"forward", "--remove"' in tunnel_txt
+
+
 def test_no_private_paths_or_proxy_ports_in_packaged_assets() -> None:
     forbidden = re.compile(r"(/root/|PHONE_PROXY_PORT|tcp:7890|flclash|gho_[A-Za-z0-9]{10,})")
     for key in ASSET_MAP:

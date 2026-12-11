@@ -14,12 +14,12 @@ This skill equips any **Mobile AI Agent** running on an Android phone (**Operit 
 - **Phone Side (100% Private Brain)**:
   - Runs the LLM Agent, long-term memory, OAuth tokens, and `phone-side/pc-run` (`/usr/local/bin/pc-run` or `$PREFIX/bin/pc-run`).
   - Sends UTF-8 Base64-armored commands or binary file streams to `http://127.0.0.1:19999`.
-- **USB Transport (`adb reverse` + Optional `adb forward`)**:
-  - `adb reverse tcp:19999 tcp:19999`: tunnels phone `127.0.0.1:19999` -> PC `127.0.0.1:19999` over USB (`30~200 MB/s`, zero campus Wi-Fi/VLAN dependency).
-  - `adb forward tcp:8765 tcp:8765` *(optional stateless WebUI projection)*: lets you open `http://127.0.0.1:8765/` in the classroom PC's browser to view/drive your phone agent's local WebUI on the big monitor. Because all state lives inside the phone, unplugging the cable leaves **zero cookies, tokens, or chat history** on the lab PC.
+- **USB Transport (Decoupled `adb reverse` & `adb forward`)**:
+  - `1_开启电脑被控桥(插线双击即可).bat` (`bridge_server.ps1`): manages **ONLY** `adb reverse tcp:19999 tcp:19999` (`30~200 MB/s`, zero campus Wi-Fi/VLAN dependency; press `Q` or `Ctrl+C` to remove `reverse tcp:19999` cleanly; pass `-WithWebUI` only if you want legacy combined forwarding).
+  - `2_映射手机WebUI到浏览器(8765).bat` (`usb_tunnel.ps1 -Mode webui`): manages **ONLY** `adb forward tcp:8765 tcp:8765` and launches an isolated browser (`--no-proxy-server`, `--user-data-dir="%TEMP%\phone_agent_webui_browser"`) to `http://127.0.0.1:8765/` with its own 2-second hot-plug watchdog. Unplugging or pressing `Q` leaves **zero cookies, tokens, or chat history** on the lab PC.
+  - `3_一键清理所有ADB端口映射.bat` (`usb_tunnel.ps1 -Mode clear`): stops kit watchdogs and cleanly removes both `19999` and `8765` ADB rules in one click.
 - **PC Side (Zero-Install Built-in `.NET HttpListener`)**:
-  - `1_开启电脑被控桥(插线双击即可).bat` + `bridge_server.ps1` listen strictly on `127.0.0.1:19999` (loopback only — zero Windows Firewall UAC prompt, invisible to adjacent seats on the lab VLAN).
-  - Includes a **2-second hot-plug watchdog** (`Start-Job`) so unplugging the phone during breaks automatically restores the tunnel within 2 seconds of re-plugging.
+  - `bridge_server.ps1` listens strictly on `127.0.0.1:19999` (loopback only — zero Windows Firewall UAC prompt, invisible to adjacent seats on the lab VLAN) with a **2-second USB-first hot-plug watchdog**.
 
 ---
 
@@ -43,7 +43,7 @@ This skill equips any **Mobile AI Agent** running on an Android phone (**Operit 
 ### B. Stage the Offline Windows Kit on Phone MTP Storage (`/sdcard/`)
 Choose either option so the kit is always sitting in your pocket when you walk into a lab:
 1. **Option 1 — Out-of-the-Box Release Zip (`< 5 MB`, Recommended)**:
-   Download **`Classroom_USB_Kit_v1.0.0.zip`** from [`zou-handy/phone-agent-bridge` Releases](https://github.com/zou-handy/phone-agent-bridge/releases/latest) and extract to `/sdcard/Classroom_USB_Kit/` (already bundles Google's official Windows `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll`).
+   Download **`Classroom_USB_Kit_v1.2.0.zip`** from [`zou-handy/phone-agent-bridge` Releases](https://github.com/zou-handy/phone-agent-bridge/releases/latest) and extract to `/sdcard/Classroom_USB_Kit/` (already bundles Google's official Windows `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll`).
 2. **Option 2 — Assemble from Source Repo**:
    Copy `classroom-usb-kit/` to `/sdcard/Classroom_USB_Kit/`, then download [Google's official Android SDK Platform-Tools for Windows](https://developer.android.com/tools/releases/platform-tools) and place `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` next to `bridge_server.ps1`.
 

@@ -135,8 +135,8 @@ flowchart LR
    - `pc-run --pull` 走 USB 总线（实测 `30~200 MB/s`，单张实验截图 ~4ms）原样拉回手机 `/tmp/`，并**强制校验 JPEG (`FF D8..FF D9`) 与 PNG (`89 50 4E 47`) 头尾魔数**，坏图绝不进上下文。
 3. **纯回环 `127.0.0.1` 零弹窗 + 2 秒热插拔断线自愈**：
    - 电脑端仅绑定 `127.0.0.1:19999`（绝不绑 `0.0.0.0`），不弹 Windows 防火墙管理员 UAC，同机房隔壁座位 100% 扫不到；内置后台 2 秒看门狗，课间拔手机去洗手间或上讲台，回座插线 **2 秒自动重连**。
-4. **无状态大屏 WebUI 映射（`adb forward tcp:8765`）**：
-   - 如果你的手机 Agent 提供本地 Web 面板（如 `8765` 端口），插线后直接在机房大显示器打开 `http://127.0.0.1:8765/` 即可大屏打字交互——所有历史与密钥全在手机内存里，下课拔线关窗，公用电脑上**零登录态、零缓存残留**。
+4. **独立解耦的无状态大屏 WebUI 映射（`2_映射手机WebUI到浏览器(8765).bat`）**：
+   - `1` 号被控桥默认**仅管 `reverse tcp:19999`**，不会擅自把手机 Web 面板暴露给公用电脑；需要大屏交互时单独双击 `2` 号，它会用独立隔离浏览器（`--no-proxy-server` + 独立临时 Profile）打开 `http://127.0.0.1:8765/` 并自带 2 秒热插拔自愈；按 `Q` 或双击 `3_一键清理所有ADB端口映射.bat` 即可清空映射，下课拔线关窗**零登录态、零缓存残留**。
 
 ---
 
@@ -153,7 +153,7 @@ cp classroom-usb-kit/phone-side/pc-run /usr/local/bin/pc-run && chmod +x /usr/lo
 # Termux (Claude Code / DSH-Go / Gemini CLI) 用户：
 cp classroom-usb-kit/phone-side/pc-run "$PREFIX/bin/pc-run" && chmod +x "$PREFIX/bin/pc-run"
 ```
-同时下载 Release 里的 **[`Classroom_USB_Kit_v1.0.0.zip` (`3.9 MB`)](https://github.com/zou-handy/phone-agent-bridge/releases/download/v1.0.0/Classroom_USB_Kit_v1.0.0.zip)** 解压到手机内部存储根目录 `/sdcard/Classroom_USB_Kit/`（包内已附带 Google 官方 Windows `platform-tools` 的 `adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`；若自行从源码组装，从 [Android 官方 Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 拷入这 3 个文件即可）。
+同时下载 Release 里的 **[`Classroom_USB_Kit_v1.2.0.zip` (`~4 MB`)](https://github.com/zou-handy/phone-agent-bridge/releases/latest)** 解压到手机内部存储根目录 `/sdcard/Classroom_USB_Kit/`（包内已附带 Google 官方 Windows `platform-tools` 的 `adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`；若自行从源码组装，从 [Android 官方 Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 拷入这 3 个文件即可）。
 
 > 💡 **挂载 Agent 技能包**：将 [`classroom-usb-kit/SKILL.md`](classroom-usb-kit/SKILL.md) 放入 `~/.claude/skills/classroom-pc-usb/SKILL.md`、`~/.gemini/skills/classroom-pc-usb/SKILL.md` 或导入 **Operit / DSH-Go** 技能目录，Agent 即可自动习得希沃 VDI 避坑、DPI 1:1 对齐与相册防污染 SOP！
 
@@ -187,10 +187,13 @@ pc-run --pull "D:\Workspace\navicat_result.jpg" /tmp/navicat_result.jpg
 
 ```text
 phone-agent-bridge/
-├── classroom-usb-kit/                  # ★ 核心主打：公用电脑 USB 零登录反控套件
-│   ├── 1_开启电脑被控桥(插线双击即可).bat   # 纯 ASCII + CRLF 一键启动器（防 CP936 吞引号）
-│   ├── start_bridge.bat                # 纯英文文件名备用启动器
+├── classroom-usb-kit/                  # ★ 核心主打：公用电脑 USB 零登录反控套件（19999 / 8765 独立解耦）
+│   ├── 1_开启电脑被控桥(插线双击即可).bat   # 场景 1：仅 reverse 19999（Agent 控电脑，按 Q 退出自动清 19999）
+│   ├── 2_映射手机WebUI到浏览器(8765).bat   # 场景 2：仅 forward 8765 + 隔离浏览器（--no-proxy-server，独立 2s 自愈）
+│   ├── 3_一键清理所有ADB端口映射.bat        # 兜底一键停看门狗并清空 19999 / 8765 全部 ADB 映射
+│   ├── start_bridge.bat                # 纯英文文件名备用启动器（等价 1 号）
 │   ├── bridge_server.ps1               # Windows 原生 HttpListener (/ping, /exec, /push, /pull) + 2s 自愈看门狗
+│   ├── usb_tunnel.ps1                  # 独立 WebUI 隧道 / 隔离浏览器拉起 / 一键清理引擎（纯 ASCII + CRLF）
 │   ├── SKILL.md                        # Operit / DSH-Go / Termux Claude Code / AGY 通用技能规范
 │   └── phone-side/
 │       └── pc-run                      # 手机端零依赖 Python 执行器（UTF-8 Base64 + 魔数校验）

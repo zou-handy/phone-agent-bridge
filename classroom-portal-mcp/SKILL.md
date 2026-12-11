@@ -22,7 +22,7 @@ This skill equips any **Cloud Sandbox, Mobile, Desktop, CLI, or Web AI Agent** (
    - Closing the target PC's terminal window sends `/limb/disconnect` (or expires after `300s` idle TTL when no command is running), immediately wiping the room and invalidating all tokens (`HTTP 401`).
 3. **Zero-Domain Decentralized Rule (Essential When Sharing With Peers)**:
    - **Default & Recommended (`$0`, No Domain Required)**: Each user runs their own `hub_server.py` + ephemeral `:443` tunnel (`localhost.run` SSH tunnel or `cloudflared` Quick Tunnel). Every user gets an independent `:443` URL — zero domain cost, zero shared server maintenance, and zero cross-user correlation.
-   - **Personal Custom Domain (`cloudflare/worker.js`)**: Reserve custom domains strictly for **single-user personal convenience** (fixed ultra-short command `irm https://your-domain/go | iex`, 24/7 serverless).
+   - **Personal Custom Domain (`cloudflare/worker.js`)**: Reserve custom domains strictly for **single-user personal convenience** (fixed ultra-short command `irm https://your-domain/go | iex`, 24/7 serverless). Also the most reliable option for ephemeral cloud Agent sandboxes (such as Arena AI Agent Mode) where `trycloudflare.com` hits `429`/`503`/QUIC blocking or background processes are killed between turns — **never paste permanent `cloudflared` Named Tunnel tokens or API keys into public evaluation chats**; pair with a disposable 6-digit PIN instead.
 
 ---
 

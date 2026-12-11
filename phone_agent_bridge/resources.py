@@ -26,10 +26,19 @@ ASSET_MAP: dict[str, tuple[str, str]] = {
     "portal_worker_js": ("portal/cloudflare/worker.js", "classroom-portal-mcp/cloudflare/worker.js"),
     "portal_wrangler_toml": ("portal/cloudflare/wrangler.toml", "classroom-portal-mcp/cloudflare/wrangler.toml"),
     "usb_bridge_ps1": ("usb/bridge_server.ps1", "classroom-usb-kit/bridge_server.ps1"),
+    "usb_tunnel_ps1": ("usb/usb_tunnel.ps1", "classroom-usb-kit/usb_tunnel.ps1"),
     "usb_start_bat": ("usb/start_bridge.bat", "classroom-usb-kit/start_bridge.bat"),
     "usb_start_cn_bat": (
         "usb/1_开启电脑被控桥(插线双击即可).bat",
         "classroom-usb-kit/1_开启电脑被控桥(插线双击即可).bat",
+    ),
+    "usb_webui_bat": (
+        "usb/2_映射手机WebUI到浏览器(8765).bat",
+        "classroom-usb-kit/2_映射手机WebUI到浏览器(8765).bat",
+    ),
+    "usb_clear_bat": (
+        "usb/3_一键清理所有ADB端口映射.bat",
+        "classroom-usb-kit/3_一键清理所有ADB端口映射.bat",
     ),
     "usb_skill": ("usb/SKILL.md", "classroom-usb-kit/SKILL.md"),
     "usb_pc_run": ("usb/pc_run.py", "classroom-usb-kit/phone-side/pc-run"),
@@ -40,14 +49,20 @@ WINDOWS_ASCII_CRLF_KEYS: tuple[str, ...] = (
     "portal_limb_ps1",
     "portal_limb_bat",
     "usb_bridge_ps1",
+    "usb_tunnel_ps1",
     "usb_start_bat",
     "usb_start_cn_bat",
+    "usb_webui_bat",
+    "usb_clear_bat",
 )
 
 USB_KIT_EXPORT_FILES: tuple[tuple[str, str], ...] = (
     ("usb_bridge_ps1", "bridge_server.ps1"),
+    ("usb_tunnel_ps1", "usb_tunnel.ps1"),
     ("usb_start_bat", "start_bridge.bat"),
     ("usb_start_cn_bat", "1_开启电脑被控桥(插线双击即可).bat"),
+    ("usb_webui_bat", "2_映射手机WebUI到浏览器(8765).bat"),
+    ("usb_clear_bat", "3_一键清理所有ADB端口映射.bat"),
     ("usb_skill", "SKILL.md"),
 )
 

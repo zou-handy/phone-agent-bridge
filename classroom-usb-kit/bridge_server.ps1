@@ -1,6 +1,7 @@
 param(
     [string]$Serial = "",
-    [switch]$ProbeOnly
+    [switch]$ProbeOnly,
+    [switch]$WithWebUI
 )
 
 $ErrorActionPreference = "Continue"
@@ -8,7 +9,7 @@ $ErrorActionPreference = "Continue"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $port = if ($env:PC_BRIDGE_PORT) { [int]$env:PC_BRIDGE_PORT } else { 19999 }
-$webuiPort = if ($env:AGENT_WEBUI_PORT) { [int]$env:AGENT_WEBUI_PORT } else { 8765 }
+$webuiPort = if ($WithWebUI) { if ($env:AGENT_WEBUI_PORT) { [int]$env:AGENT_WEBUI_PORT } else { 8765 } } else { 0 }
 $preferredSerial = if ($Serial) { $Serial.Trim() } elseif ($env:PC_BRIDGE_SERIAL) { $env:PC_BRIDGE_SERIAL.Trim() } else { "" }
 
 $adbExe = Join-Path $scriptDir "adb.exe"
@@ -258,7 +259,7 @@ $adbHelpers = {
             [Parameter(Mandatory = $true)][string]$AdbPath,
             [Parameter(Mandatory = $true)]$Target,
             [Parameter(Mandatory = $true)][int]$BridgePort,
-            [Parameter(Mandatory = $true)][int]$UiPort,
+            [int]$UiPort = 0,
             [switch]$ForceRebind
         )
 
@@ -301,38 +302,42 @@ $adbHelpers = {
             }
         }
 
-        $forwardOk     = $false
-        $forwardError  = ""
-        $forwardReused = $false
+        $forwardEnabled = ($UiPort -gt 0)
+        $forwardOk      = $false
+        $forwardError   = ""
+        $forwardReused  = $false
 
-        if (-not $ForceRebind -and $Target.Serial -and $Target.Serial -ne "(no serial number)") {
-            $fwdPattern = '(?m)^' + [regex]::Escape($Target.Serial) + '\s+' + [regex]::Escape($uiSpec) + '\s+' + [regex]::Escape($uiSpec) + '(\s|$)'
-            $fwdListRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", "--list")) -TimeoutMs 10000
-            if ($fwdListRes.ExitCode -eq 0 -and ($fwdListRes.Stdout -match $fwdPattern)) {
-                $forwardOk = $true
-                $forwardReused = $true
+        if ($forwardEnabled) {
+            if (-not $ForceRebind -and $Target.Serial -and $Target.Serial -ne "(no serial number)") {
+                $fwdPattern = '(?m)^' + [regex]::Escape($Target.Serial) + '\s+' + [regex]::Escape($uiSpec) + '\s+' + [regex]::Escape($uiSpec) + '(\s|$)'
+                $fwdListRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", "--list")) -TimeoutMs 10000
+                if ($fwdListRes.ExitCode -eq 0 -and ($fwdListRes.Stdout -match $fwdPattern)) {
+                    $forwardOk = $true
+                    $forwardReused = $true
+                }
             }
-        }
 
-        if (-not $forwardOk) {
-            $fwdRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", $uiSpec, $uiSpec)) -TimeoutMs 10000
-            $fwdCombined = ($fwdRes.Stderr + "`n" + $fwdRes.Stdout).Trim()
-            if ($fwdRes.ExitCode -eq 0 -and ($fwdCombined -notmatch '(?i)\berror:')) {
-                $forwardOk = $true
-            } else {
-                $forwardOk = $false
-                $fwdErrDetail = if ($fwdCombined) { "; " + $fwdCombined } else { "" }
-                $forwardError = "exit=" + $fwdRes.ExitCode + $fwdErrDetail
+            if (-not $forwardOk) {
+                $fwdRes = Invoke-AdbCommand -AdbPath $AdbPath -Arguments ($tArgs + @("forward", $uiSpec, $uiSpec)) -TimeoutMs 10000
+                $fwdCombined = ($fwdRes.Stderr + "`n" + $fwdRes.Stdout).Trim()
+                if ($fwdRes.ExitCode -eq 0 -and ($fwdCombined -notmatch '(?i)\berror:')) {
+                    $forwardOk = $true
+                } else {
+                    $forwardOk = $false
+                    $fwdErrDetail = if ($fwdCombined) { "; " + $fwdCombined } else { "" }
+                    $forwardError = "exit=" + $fwdRes.ExitCode + $fwdErrDetail
+                }
             }
         }
 
         return [PSCustomObject]@{
-            ReverseOk     = $reverseOk
-            ReverseError  = $reverseError
-            ReverseReused = $reverseReused
-            ForwardOk     = $forwardOk
-            ForwardError  = $forwardError
-            ForwardReused = $forwardReused
+            ReverseOk      = $reverseOk
+            ReverseError   = $reverseError
+            ReverseReused  = $reverseReused
+            ForwardEnabled = $forwardEnabled
+            ForwardOk      = $forwardOk
+            ForwardError   = $forwardError
+            ForwardReused  = $forwardReused
         }
     }
 }
@@ -341,7 +346,8 @@ $adbHelpers = {
 
 if (-not $ProbeOnly) {
     Write-Host "==================================================================" -ForegroundColor Cyan
-    Write-Host "  Phone Agent Bridge - Zero-Login Classroom PC USB Limb (v1.1.0)" -ForegroundColor Cyan
+    Write-Host ("  [1/2] Phone Agent -> PC USB Bridge ONLY (v1.2.0, tcp:" + $port + ")") -ForegroundColor Cyan
+    Write-Host "  Decoupled: Does NOT auto-map WebUI (8765). Use 2_...bat for WebUI." -ForegroundColor DarkCyan
     Write-Host "  Compatible: Operit | DSH-Go | Termux | Claude Code | Antigravity" -ForegroundColor DarkCyan
     Write-Host "==================================================================" -ForegroundColor Cyan
 }
@@ -417,10 +423,15 @@ if ($tunnelRes.ReverseOk) {
     Write-Host "       Check USB cable / ADB authorization. Watchdog will keep retrying every 2s." -ForegroundColor Yellow
 }
 
-if ($tunnelRes.ForwardOk) {
-    Write-Host ("[OK] Optional stateless WebUI forward (" + $target.TargetLabel + "): http://127.0.0.1:" + $webuiPort + "/ (zero login residue on PC)") -ForegroundColor Cyan
+if ($tunnelRes.ForwardEnabled) {
+    if ($tunnelRes.ForwardOk) {
+        Write-Host ("[OK] Optional stateless WebUI forward (" + $target.TargetLabel + "): http://127.0.0.1:" + $webuiPort + "/ (zero login residue on PC)") -ForegroundColor Cyan
+    } else {
+        Write-Host ("[FAIL] Optional WebUI forward failed (" + $target.TargetLabel + ", tcp:" + $webuiPort + "): " + $tunnelRes.ForwardError) -ForegroundColor Yellow
+    }
 } else {
-    Write-Host ("[FAIL] Optional WebUI forward failed (" + $target.TargetLabel + ", tcp:" + $webuiPort + "): " + $tunnelRes.ForwardError) -ForegroundColor Yellow
+    Write-Host ("[INFO] Decoupled mode: ONLY reverse tcp:" + $port + " is managed here (WebUI 8765 untouched).") -ForegroundColor DarkCyan
+    Write-Host "       Use 2_...bat for Phone WebUI (8765) or pass -WithWebUI to combine." -ForegroundColor DarkGray
 }
 
 $listener = New-Object System.Net.HttpListener
@@ -435,6 +446,10 @@ try {
 }
 
 $logQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$bridgeState = [hashtable]::Synchronized(@{
+    TargetArgs = @($target.TargetArgs)
+    Serial     = $target.Serial
+})
 $stopEvent = New-Object System.Threading.ManualResetEventSlim($false)
 $watchdogRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
 $watchdogRunspace.Open()
@@ -442,10 +457,11 @@ $watchdogPs = [powershell]::Create()
 $watchdogPs.Runspace = $watchdogRunspace
 [void]$watchdogPs.AddScript($adbHelpers.ToString())
 [void]$watchdogPs.AddStatement().AddScript({
-    param($adbPath, $bridgePort, $uiPort, $prefSerial, $initialSerial, $initialReverseOk, $initialForwardOk, $queue, $stopEvt)
+    param($adbPath, $bridgePort, $uiPort, $prefSerial, $initialSerial, $initialReverseOk, $initialForwardOk, $queue, $state, $stopEvt)
     $lastSerial = $initialSerial
     $lastReverseOk = [bool]$initialReverseOk
-    $lastStatusKey = if ($initialReverseOk) { "ok:" + $initialSerial + ":" + [bool]$initialForwardOk } else { "" }
+    $initUiState = if ($uiPort -gt 0) { [string]([bool]$initialForwardOk) } else { "off" }
+    $lastStatusKey = if ($initialReverseOk) { "ok:" + $initialSerial + ":" + $initUiState } else { "" }
     while (-not $stopEvt.Wait(2000)) {
         try {
             $t = Resolve-AdbTarget -AdbPath $adbPath -PreferredSerial $prefSerial
@@ -460,14 +476,22 @@ $watchdogPs.Runspace = $watchdogRunspace
                 continue
             }
 
+            $state["TargetArgs"] = @($t.TargetArgs)
+            $state["Serial"] = $t.Serial
+
             $force = ($t.Serial -ne $lastSerial) -or (-not $lastReverseOk)
             $sync = Sync-AdbTunnels -AdbPath $adbPath -Target $t -BridgePort $bridgePort -UiPort $uiPort -ForceRebind:$force
 
             if ($sync.ReverseOk) {
-                $key = "ok:" + $t.Serial + ":" + $sync.ForwardOk
+                $uiState = if ($sync.ForwardEnabled) { [string]([bool]$sync.ForwardOk) } else { "off" }
+                $key = "ok:" + $t.Serial + ":" + $uiState
                 if ($key -ne $lastStatusKey -or $force) {
-                    $fwdNote = if ($sync.ForwardOk) { "WebUI forward OK" } else { "WebUI forward FAIL (" + $sync.ForwardError + ")" }
-                    $queue.Enqueue("[Watchdog] [OK] Reverse tunnel active (" + $t.TargetLabel + "); " + $fwdNote)
+                    if ($sync.ForwardEnabled) {
+                        $fwdNote = if ($sync.ForwardOk) { "WebUI forward OK" } else { "WebUI forward FAIL (" + $sync.ForwardError + ")" }
+                        $queue.Enqueue("[Watchdog] [OK] Reverse tcp:" + $bridgePort + " active (" + $t.TargetLabel + "); " + $fwdNote)
+                    } else {
+                        $queue.Enqueue("[Watchdog] [OK] Reverse tcp:" + $bridgePort + " active (" + $t.TargetLabel + ")")
+                    }
                     $lastStatusKey = $key
                 }
                 $lastSerial = $t.Serial
@@ -490,14 +514,15 @@ $watchdogPs.Runspace = $watchdogRunspace
             $lastReverseOk = $false
         }
     }
-}).AddArgument($adbExe).AddArgument($port).AddArgument($webuiPort).AddArgument($preferredSerial).AddArgument($target.Serial).AddArgument($tunnelRes.ReverseOk).AddArgument($tunnelRes.ForwardOk).AddArgument($logQueue).AddArgument($stopEvent)
+}).AddArgument($adbExe).AddArgument($port).AddArgument($webuiPort).AddArgument($preferredSerial).AddArgument($target.Serial).AddArgument($tunnelRes.ReverseOk).AddArgument($tunnelRes.ForwardOk).AddArgument($logQueue).AddArgument($bridgeState).AddArgument($stopEvent)
 $watchdogHandle = $watchdogPs.BeginInvoke()
 
 $defaultRoot = if (Test-Path -LiteralPath "D:\") { "D:\" } else { $env:USERPROFILE }
 $readyTag = if ($tunnelRes.ReverseOk) { "READY" } else { "LISTENING (ADB reverse tunnel NOT active yet)" }
 $readyColor = if ($tunnelRes.ReverseOk) { "Green" } else { "Yellow" }
 Write-Host ("[2/2] Bridge Server " + $readyTag + " on http://127.0.0.1:" + $port + "/ (default cwd: " + $defaultRoot + ")") -ForegroundColor $readyColor
-Write-Host "      Unplug/replug USB anytime (2s auto-heal, USB-first). Close window or unplug when class ends." -ForegroundColor Gray
+Write-Host ("      Press Q (or Ctrl+C) to stop and cleanly remove ONLY reverse tcp:" + $port + ".") -ForegroundColor Gray
+Write-Host "      Unplug/replug USB anytime (2s auto-heal, USB-first)." -ForegroundColor Gray
 Write-Host "------------------------------------------------------------------"
 
 try {
@@ -506,7 +531,7 @@ try {
         if ($null -eq $ctxTask) {
             $ctxTask = $listener.GetContextAsync()
         }
-        while (-not $ctxTask.Wait(1000)) {
+        while (-not $ctxTask.Wait(250)) {
             $msgStr = $null
             while ($logQueue.TryDequeue([ref]$msgStr)) {
                 if ($msgStr.Contains("[FAIL]")) {
@@ -517,6 +542,16 @@ try {
                     Write-Host $msgStr -ForegroundColor DarkGreen
                 }
             }
+            try {
+                if (-not [Console]::IsInputRedirected -and [Console]::KeyAvailable) {
+                    $keyInfo = [Console]::ReadKey($true)
+                    if ($keyInfo.Key -eq [System.ConsoleKey]::Q) {
+                        Write-Host ("[STOP] Q pressed. Stopping bridge and removing reverse tcp:" + $port + "...") -ForegroundColor Yellow
+                        $listener.Stop()
+                        break
+                    }
+                }
+            } catch {}
             if (-not $listener.IsListening) { break }
         }
         if (-not $listener.IsListening) { break }
@@ -659,4 +694,14 @@ try {
     try { $watchdogRunspace.Dispose() } catch {}
     try { $stopEvent.Dispose() } catch {}
     try { $listener.Stop() } catch {}
+    try {
+        $cleanupArgs = @($bridgeState["TargetArgs"])
+        if ($cleanupArgs.Count -gt 0) {
+            [void](Invoke-AdbCommand -AdbPath $adbExe -Arguments ($cleanupArgs + @("reverse", "--remove", ("tcp:" + $port))) -TimeoutMs 3000)
+            if ($webuiPort -gt 0) {
+                [void](Invoke-AdbCommand -AdbPath $adbExe -Arguments ($cleanupArgs + @("forward", "--remove", ("tcp:" + $webuiPort))) -TimeoutMs 3000)
+            }
+        }
+    } catch {}
+    Write-Host ("[OK] Bridge stopped (reverse tcp:" + $port + " removed; WebUI 8765 untouched).") -ForegroundColor DarkCyan
 }
