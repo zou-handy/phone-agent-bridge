@@ -2,9 +2,15 @@ name = "classroom-portal-mcp"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 
-# IMPORTANT FOR MAINLAND CHINA CLASSROOMS:
-# Bind a custom domain in Cloudflare Dashboard -> Workers -> Custom Domains
-# (Default *.workers.dev is DNS-poisoned in Mainland China; custom domain :443 works without proxy)
+# Quick Deploy (Free Plan compatible via SQLite Durable Objects):
+#   1. npx wrangler login
+#   2. npx wrangler deploy
+#   3. Cloudflare Dashboard -> Workers & Pages -> classroom-portal-mcp -> Settings -> Domains & Routes -> Add Custom Domain
+#      (Default *.workers.dev is DNS-poisoned in Mainland China; a personal custom domain :443 works direct from campus LAN.)
+#
+# Optional extra lock on POST /pair:
+#   npx wrangler secret put PORTAL_ACCESS_KEY
+#   (Leave unset for zero-friction 6-digit PIN pairing; rate-limited + 5-strike auto-rotation are always enabled.)
 
 [[durable_objects.bindings]]
 name = "PORTAL_HUB"

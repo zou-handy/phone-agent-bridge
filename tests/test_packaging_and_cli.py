@@ -209,6 +209,21 @@ def test_decoupled_usb_kit_defaults() -> None:
     assert '"forward", "--remove"' in tunnel_txt
 
 
+def test_cloudflare_worker_templates_match_limbs_and_routes() -> None:
+    worker_txt = resolve_asset("portal_worker_js").read_text(encoding="utf-8")
+    for route in ('path === "/go"', 'path === "/go.py"', 'path === "/pair"', 'path.startsWith("/files/")'):
+        assert route in worker_txt, f"Missing route {route} in cloudflare/worker.js"
+
+    m_ps1 = re.search(r'^const LIMB_PS1_TEMPLATE = (".*");$', worker_txt, re.M)
+    m_py = re.search(r'^const LIMB_PY_TEMPLATE = (".*");$', worker_txt, re.M)
+    assert m_ps1 and m_py, "Embedded limb templates missing in cloudflare/worker.js"
+
+    ps1_embedded = json.loads(m_ps1.group(1))
+    py_embedded = json.loads(m_py.group(1))
+    assert ps1_embedded == resolve_asset("portal_limb_ps1").read_text(encoding="ascii")
+    assert py_embedded == resolve_asset("portal_limb_posix").read_text(encoding="utf-8")
+
+
 def test_no_private_paths_or_proxy_ports_in_packaged_assets() -> None:
     forbidden = re.compile(r"(/root/|PHONE_PROXY_PORT|tcp:7890|flclash|gho_[A-Za-z0-9]{10,})")
     for key in ASSET_MAP:
